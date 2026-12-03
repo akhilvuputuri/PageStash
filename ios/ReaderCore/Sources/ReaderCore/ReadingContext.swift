@@ -44,11 +44,20 @@ public struct ReadingContext: Codable, Equatable, Sendable {
   /// out, so the note must not claim nothing was sent. Device notes only; optional, so older notes
   /// and server notes still decode.
   public let cloudFallback: String?
+  /// One sentence on why the article is worth reading, for the Library row. Device notes from
+  /// 3 December 2026 on; optional, so older notes and server notes still decode (see `rowLine`).
+  public let gist: String?
+  /// Two to four short lower-case topic tags suggested by the model, minus any the reader removed.
+  /// Device notes only, stored only on this device; optional, so older and server notes decode.
+  public let topics: [String]?
+  /// Topics the reader removed from this article, so a regenerated note doesn't bring them back.
+  public let removedTopics: [String]?
   public init(
     itemId: String, contentVersion: Int, generatedAt: String, model: String, historyCount: Int,
     stale: Bool = false, summary: String, buildsOn: [Note] = [], covered: [Note] = [],
     newIdeas: [String] = [], keyPoints: [String]? = nil, historyTotal: Int? = nil,
-    excerpted: Bool? = nil, cloudFallback: String? = nil
+    excerpted: Bool? = nil, cloudFallback: String? = nil, gist: String? = nil,
+    topics: [String]? = nil, removedTopics: [String]? = nil
   ) {
     self.itemId = itemId
     self.contentVersion = contentVersion
@@ -64,6 +73,9 @@ public struct ReadingContext: Codable, Equatable, Sendable {
     self.historyTotal = historyTotal
     self.excerpted = excerpted
     self.cloudFallback = cloudFallback
+    self.gist = gist
+    self.topics = topics
+    self.removedTopics = removedTopics
   }
   /// Written by the app with an Apple model provider (on this iPhone or, for long articles when
   /// allowed, Apple's Private Cloud Compute) rather than synced from the server.
@@ -76,19 +88,44 @@ public struct ReadingContext: Codable, Equatable, Sendable {
     guard isLocal else { return stale }
     return stale || (historyTotal.map { $0 != finishedCount } ?? false)
   }
-  public func with(stale: Bool) -> ReadingContext {
-    ReadingContext(
-      itemId: itemId, contentVersion: contentVersion, generatedAt: generatedAt, model: model,
-      historyCount: historyCount, stale: stale, summary: summary, buildsOn: buildsOn,
-      covered: covered, newIdeas: newIdeas, keyPoints: keyPoints, historyTotal: historyTotal,
-      excerpted: excerpted, cloudFallback: cloudFallback)
+  public func with(stale: Bool) -> ReadingContext { copy(stale: stale) }
+  public func with(cloudFallback: String?) -> ReadingContext { copy(cloudFallback: .some(cloudFallback)) }
+  /// The note without `topic`, which is remembered as removed.
+  public func removing(topic: String) -> ReadingContext {
+    let key = LibraryTopics.key(topic)
+    return copy(
+      topics: (topics ?? []).filter { LibraryTopics.key($0) != key },
+      removedTopics: LibraryTopics.unique((removedTopics ?? []) + [topic]))
   }
-  public func with(cloudFallback: String?) -> ReadingContext {
+  /// A newly written note keeps the reader's earlier removals for the same article: removed topics
+  /// stay removed.
+  public func keepingTopicChoices(of previous: ReadingContext?) -> ReadingContext {
+    guard let removed = previous?.removedTopics, !removed.isEmpty else { return self }
+    let keys = Set(removed.map(LibraryTopics.key))
+    return copy(
+      topics: topics.map { $0.filter { !keys.contains(LibraryTopics.key($0)) } },
+      removedTopics: LibraryTopics.unique((removedTopics ?? []) + removed))
+  }
+  /// The one line under the title in the Library: the note's gist, or for older and server notes
+  /// the summary's first sentence. Nil when there is nothing to show.
+  public var rowLine: String? {
+    if let gist = gist?.trimmingCharacters(in: .whitespacesAndNewlines), !gist.isEmpty {
+      return gist
+    }
+    let first = ArticleText.sentences(summary).first?.trimmingCharacters(in: .whitespacesAndNewlines)
+    return first.flatMap { $0.isEmpty ? nil : String($0.prefix(240)) }
+  }
+  private func copy(
+    stale: Bool? = nil, cloudFallback: String?? = nil, topics: [String]?? = nil,
+    removedTopics: [String]?? = nil
+  ) -> ReadingContext {
     ReadingContext(
       itemId: itemId, contentVersion: contentVersion, generatedAt: generatedAt, model: model,
-      historyCount: historyCount, stale: stale, summary: summary, buildsOn: buildsOn,
-      covered: covered, newIdeas: newIdeas, keyPoints: keyPoints, historyTotal: historyTotal,
-      excerpted: excerpted, cloudFallback: cloudFallback)
+      historyCount: historyCount, stale: stale ?? self.stale, summary: summary,
+      buildsOn: buildsOn, covered: covered, newIdeas: newIdeas, keyPoints: keyPoints,
+      historyTotal: historyTotal, excerpted: excerpted,
+      cloudFallback: cloudFallback ?? self.cloudFallback, gist: gist,
+      topics: topics ?? self.topics, removedTopics: removedTopics ?? self.removedTopics)
   }
   /// The `cloudFallback` code for a Private Cloud Compute failure.
   public static func cloudFallbackCode(_ error: LocalModelError) -> String {

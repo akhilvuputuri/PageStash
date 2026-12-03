@@ -108,31 +108,34 @@ public enum LocalPrompts {
     "ARTICLE TITLE: \(line(title, 200))\nPART \(part) OF \(total):\n\(text)"
   }
 
-  public static func contextInstructions(hasHistory: Bool) -> String {
+  /// Instructions for the note, which is generated with Apple's guided generation: the fields and
+  /// their limits are in the schema (`GuidedNote` in the app), so these say only what the schema
+  /// can't.
+  public static func noteInstructions(hasHistory: Bool) -> String {
     var lines = [
       "You help one reader understand a new article\(hasHistory ? " and how it relates to articles they have already finished" : ""). \(untrusted)",
-      "Reply in exactly this format, in the article's language, with nothing before or after:",
-      "SUMMARY: at most 80 words on what the article argues or reports\(hasHistory ? ", framed against what the reader has read" : "").",
-      "KEY POINTS:", "- up to 5 main points, at most 20 words each",
+      "Write every field in the article's language, in plain sentences without markdown.",
     ]
     if hasHistory {
-      lines += [
-        "BUILDS ON:",
-        "- R<number>: how this article extends, updates or depends on that finished article, at most 25 words",
-        "ALREADY COVERED:",
-        "- R<number>: which points here that finished article already covered, at most 25 words",
-        "NEW HERE:", "- up to 5 points the finished articles do not cover, at most 20 words each",
-        "Use only R numbers from the FINISHED ARTICLES list, at most 4 per section. Write \"- none\" when nothing fits. Judge only from the titles and openings given; don't claim an article covers something they don't support.",
-      ]
+      lines.append(
+        "Builds On and Already Covered name finished articles by their number in the FINISHED ARTICLES list (3 for R3). Leave a list empty when nothing fits. Judge only from the titles and openings given; don't claim an article covers something they don't support."
+      )
     }
+    lines.append(
+      "Topics are 2 to 4 lower-case tags of one to three words for what the article is about. When a tag from KNOWN TOPICS fits, use it exactly."
+    )
     return lines.joined(separator: "\n")
   }
   public static func contextPrompt(
-    title: String, site: String?, material: String, isNotes: Bool, history: [HistoryEntry]
+    title: String, site: String?, material: String, isNotes: Bool, history: [HistoryEntry],
+    topics: [String] = []
   ) -> String {
     var parts: [String] = []
     if !history.isEmpty {
       parts.append("FINISHED ARTICLES, newest first:\n\(historyList(history))")
+    }
+    if !topics.isEmpty {
+      parts.append("KNOWN TOPICS: " + topics.map { line($0, 40) }.joined(separator: ", "))
     }
     parts.append(
       "NEW ARTICLE\nTitle: \(line(title, 200))"
@@ -163,112 +166,65 @@ public enum LocalPrompts {
   }
 }
 
-/// Reads the model's sectioned reply. Lenient about formatting (markdown, numbering, case) and
-/// strict about content: references resolve only to the listed history, text is clipped.
-public enum LocalContextParser {
-  public struct Draft: Equatable {
+/// Checks a generated note: references resolve only to the listed history, repeats and "none"
+/// entries are dropped, text is clipped and topics are tidied against the library's tags.
+public enum LocalNote {
+  public struct Resolved: Equatable, Sendable {
     public var summary = ""
     public var keyPoints: [String] = []
     public var buildsOn: [ReadingContext.Note] = []
     public var covered: [ReadingContext.Note] = []
     public var newIdeas: [String] = []
-  }
-  enum Section { case summary, keyPoints, buildsOn, covered, newIdeas }
-  private static let headings: [(String, Section)] = [
-    ("summary", .summary), ("key points", .keyPoints), ("builds on", .buildsOn),
-    ("already covered", .covered), ("covered", .covered), ("new here", .newIdeas),
-    ("new ideas", .newIdeas),
-  ]
-
-  public static func parse(_ text: String, history: [HistoryEntry]) throws -> Draft {
-    var draft = Draft()
-    var section: Section?
-    var summary: [String] = []
-    var builds: [String] = []
-    var covered: [String] = []
-    var sawHeading = false
-    for raw in text.components(separatedBy: .newlines) {
-      var line = raw.trimmingCharacters(in: .whitespaces)
-      if line.isEmpty { continue }
-      if let (found, rest) = heading(line) {
-        section = found
-        sawHeading = true
-        line = rest
-        if line.isEmpty { continue }
-      }
-      let item = bullet(line)
-      switch section {
-      case .summary?: summary.append(item)
-      case .keyPoints?: draft.keyPoints.append(item)
-      case .buildsOn?: builds.append(item)
-      case .covered?: covered.append(item)
-      case .newIdeas?: draft.newIdeas.append(item)
-      case nil: summary.append(item)
-      }
-    }
-    // A reply that ignored the format entirely is still a summary of the article.
-    if !sawHeading { summary = [text] }
-    draft.summary = clip(summary.joined(separator: " "), 1200)
-    guard !draft.summary.isEmpty else { throw LocalModelError.emptyAnswer }
-    draft.keyPoints = points(draft.keyPoints)
-    draft.newIdeas = points(draft.newIdeas)
-    draft.buildsOn = resolve(builds, history)
-    draft.covered = resolve(covered, history)
-    return draft
+    public var gist: String?
+    public var topics: [String] = []
   }
 
-  static func heading(_ line: String) -> (Section, String)? {
-    let stripped = line.drop(while: { "#*_ ".contains($0) })
-    let lower = stripped.lowercased()
-    for (name, section) in headings where lower.hasPrefix(name) {
-      let after = stripped.dropFirst(name.count).drop(while: { "*_".contains($0) })
-      if after.isEmpty { return (section, "") }
-      // "Summary of the article…" is prose, not a heading.
-      guard after.first == ":" else { continue }
-      let rest = after.dropFirst().drop(while: { "*_ ".contains($0) })
-      return (section, String(rest).trimmingCharacters(in: .whitespaces))
-    }
-    return nil
+  public static func resolve(_ draft: NoteDraft, history: [HistoryEntry], vocabulary: [String])
+    -> Resolved
+  {
+    var note = Resolved()
+    note.summary = clip(draft.summary ?? "", 1200)
+    note.keyPoints = points(draft.keyPoints ?? [], limit: NoteSchema.keyPoints)
+    note.buildsOn = references(draft.buildsOn ?? [], history)
+    note.covered = references(draft.alreadyCovered ?? [], history)
+    note.newIdeas = history.isEmpty ? [] : points(draft.newHere ?? [], limit: NoteSchema.newHere)
+    let gist = clip(draft.whyRead ?? "", 240)
+    note.gist = isNone(gist) ? nil : gist
+    note.topics = LibraryTopics.reconcile(draft.topics ?? [], vocabulary: vocabulary)
+    return note
   }
-  static func bullet(_ line: String) -> String {
-    var text = Substring(line)
-    if let match = text.range(of: "^\\s*(?:[-*•–]|\\d{1,2}[.)])\\s+", options: .regularExpression) {
-      text = text[match.upperBound...]
-    }
-    return String(text).trimmingCharacters(in: .whitespaces)
-  }
+
   static func isNone(_ text: String) -> Bool {
     let lower = text.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " .()"))
     return lower.isEmpty || ["none", "n/a", "nothing", "no matches"].contains(lower)
   }
-  static func points(_ items: [String]) -> [String] {
+  static func points(_ items: [String], limit: Int) -> [String] {
     var seen = Set<String>()
     return items.map { clip($0, 240) }.filter {
       !isNone($0) && seen.insert($0.lowercased()).inserted
-    }.prefix(5).map { $0 }
+    }.prefix(limit).map { $0 }
   }
-  /// Turns "R3: note" lines into notes about real items. Unknown, repeated or missing references
-  /// are dropped, never trusted.
-  static func resolve(_ lines: [String], _ history: [HistoryEntry]) -> [ReadingContext.Note] {
+  /// Notes about real items only: unknown, repeated or missing references are dropped, never
+  /// trusted.
+  static func references(_ references: [NoteDraft.Reference], _ history: [HistoryEntry])
+    -> [ReadingContext.Note]
+  {
     var used = Set<String>()
     var notes: [ReadingContext.Note] = []
-    for line in lines where !isNone(line) {
-      guard let match = line.range(of: "\\b[Rr](\\d{1,3})\\b", options: .regularExpression),
-        let number = Int(line[match].dropFirst()), number >= 1, number <= history.count
-      else { continue }
+    for reference in references {
+      guard let number = reference.article, number >= 1, number <= history.count else { continue }
       let entry = history[number - 1]
-      guard used.insert(entry.id).inserted else { continue }
-      var note = line
-      note.removeSubrange(match)
-      note = note.replacingOccurrences(
-        of: "^[\\s\\[\\]():|–—-]+", with: "", options: .regularExpression)
-      note = clip(note, 300)
-      if isNone(note) { continue }
-      notes.append(.init(itemId: entry.id, title: entry.title, note: note))
-      if notes.count == 5 { break }
+      // A model may still write "R3:" into the note itself.
+      let text = clip(
+        (reference.note ?? "").replacingOccurrences(
+          of: "^\\s*\\[?[Rr]\\d{1,3}\\]?[\\s\\[\\]():|–—-]*", with: "", options: .regularExpression), 300)
+      guard !isNone(text), used.insert(entry.id).inserted else { continue }
+      notes.append(.init(itemId: entry.id, title: entry.title, note: text))
+      if notes.count == NoteSchema.references { break }
     }
     return notes
   }
+  /// One flat line without markdown emphasis, at most `limit` characters.
   static func clip(_ text: String, _ limit: Int) -> String {
     let flat = text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
       .trimmingCharacters(in: CharacterSet(charactersIn: "*_ "))
@@ -306,8 +262,13 @@ public enum LocalReadingContext {
     public let materialTokens: Int
     public let answerTokens: Int
     public let historyLimit: Int
-    /// Instructions plus framing, in real tokens (measured at most about 330; see ARCHITECTURE).
-    static let instructionTokens = 360
+    /// The library's topic tags listed for the model to reuse (estimated tokens).
+    public let topicTokens: Int
+    /// Instructions, framing and the note's guided-generation schema, which is part of the prompt.
+    /// The larger schema (with relations) is 1,610 characters of JSON, about 540 estimated tokens,
+    /// and the instructions with history about 240 (3 December 2026; how the framework renders
+    /// the schema in the prompt isn't documented, so this assumes it costs as much as its JSON).
+    static let instructionTokens = 800
     public init(
       contextTokens: Int, reservedTokens: Int = 0, tokenRatio: Double = 1, scale: Double = 1
     ) {
@@ -315,7 +276,8 @@ public enum LocalReadingContext {
       let window = Double(contextTokens - reservedTokens) * scale
       func estimated(_ real: Double) -> Int { max(0, Int(real / ratio)) }
       partAnswerTokens = 160
-      answerTokens = 520
+      // Room for the longest note the schema allows, keys and punctuation included.
+      answerTokens = NoteSchema.maxAnswerTokens(relations: true)
       // A part: the window less its short instructions and answer, with a 10% margin.
       partTokens = max(200, estimated((window - 200 - Double(partAnswerTokens)) * 0.9))
       // Reduce: the window less instructions, the answer and a 10% margin.
@@ -324,7 +286,9 @@ public enum LocalReadingContext {
       // Titles and openings: about 40% on a small window, never more than 60 entries' worth.
       historyLimit = max(4, min(60, Int(Double(reduce) * 0.4) / 40))
       historyTokens = min(Int(Double(reduce) * 0.4), historyLimit * 110)
-      materialTokens = reduce - historyTokens
+      // About 30 short tags on a small window.
+      topicTokens = min(120, Int(Double(reduce) * 0.05))
+      materialTokens = reduce - historyTokens - topicTokens
       directTokens = materialTokens
       // At most 8, and few enough that every part's note gets at least 60 tokens of the budget.
       maxParts = max(1, min(8, materialTokens / 60))
@@ -343,10 +307,16 @@ public enum LocalReadingContext {
   /// Compute when `PrivateCloudPolicy` allows it for this article (`privateCloud` is only passed
   /// when the reader allowed it). Any cloud failure (offline, limit reached, rate limited, not
   /// available, overflow, refusal) falls back to the device, which needs no connection.
+  ///
+  /// `topics` is the library's tag vocabulary, most used first (`LibraryTopics.counts`), so new
+  /// tags reuse it. With `partial`, the note is streamed and each partial note is passed to it as
+  /// it grows; without it, every call is a plain request, which is what background work should use.
   public static func write(
     article: LocalArticle, history newestFirst: [HistoryEntry], finishedTotal: Int,
-    onDevice: any LocalLanguageModel, privateCloud: (any LocalLanguageModel)?, now: Date = Date(),
-    progress: @escaping @Sendable (Progress) -> Void = { _ in }
+    topics: [String] = [], onDevice: any LocalLanguageModel,
+    privateCloud: (any LocalLanguageModel)?, now: Date = Date(),
+    progress: @escaping @Sendable (Progress) -> Void = { _ in },
+    partial: (@Sendable (ReadingContext) -> Void)? = nil
   ) async throws -> Outcome {
     var fallback: LocalModelError?
     if let cloud = privateCloud,
@@ -354,8 +324,8 @@ public enum LocalReadingContext {
     {
       do {
         let context = try await generate(
-          article: article, history: newestFirst, finishedTotal: finishedTotal, model: cloud,
-          now: now, progress: progress)
+          article: article, history: newestFirst, finishedTotal: finishedTotal, topics: topics,
+          model: cloud, now: now, progress: progress, partial: partial)
         return Outcome(context: context, cloudFallback: nil)
       } catch is CancellationError {
         throw CancellationError()
@@ -365,8 +335,8 @@ public enum LocalReadingContext {
       }
     }
     var context = try await generate(
-      article: article, history: newestFirst, finishedTotal: finishedTotal, model: onDevice,
-      now: now, progress: progress)
+      article: article, history: newestFirst, finishedTotal: finishedTotal, topics: topics,
+      model: onDevice, now: now, progress: progress, partial: partial)
     if let fallback {
       context = context.with(cloudFallback: ReadingContext.cloudFallbackCode(fallback))
     }
@@ -375,8 +345,9 @@ public enum LocalReadingContext {
 
   public static func generate(
     article: LocalArticle, history newestFirst: [HistoryEntry], finishedTotal: Int,
-    model: any LocalLanguageModel, now: Date = Date(),
-    progress: @escaping @Sendable (Progress) -> Void = { _ in }
+    topics: [String] = [], model: any LocalLanguageModel, now: Date = Date(),
+    progress: @escaping @Sendable (Progress) -> Void = { _ in },
+    partial: (@Sendable (ReadingContext) -> Void)? = nil
   ) async throws -> ReadingContext {
     let text = article.text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty else { throw LocalModelError.emptyAnswer }
@@ -386,11 +357,11 @@ public enum LocalReadingContext {
       do {
         return try await attempt(
           article: article, text: text, history: newestFirst, finishedTotal: finishedTotal,
-          model: model,
+          topics: topics, model: model,
           plan: Plan(
             contextTokens: model.contextTokens, reservedTokens: model.reservedTokens,
             tokenRatio: ratio, scale: scale), now: now,
-          progress: progress)
+          progress: progress, partial: partial)
       } catch LocalModelError.contextTooLong {
         lastError = LocalModelError.contextTooLong
         continue
@@ -401,8 +372,9 @@ public enum LocalReadingContext {
 
   static func attempt(
     article: LocalArticle, text: String, history newestFirst: [HistoryEntry], finishedTotal: Int,
-    model: any LocalLanguageModel, plan: Plan, now: Date,
-    progress: @escaping @Sendable (Progress) -> Void
+    topics: [String], model: any LocalLanguageModel, plan: Plan, now: Date,
+    progress: @escaping @Sendable (Progress) -> Void,
+    partial: (@Sendable (ReadingContext) -> Void)?
   ) async throws -> ReadingContext {
     var material = text
     var isNotes = false
@@ -431,7 +403,7 @@ public enum LocalReadingContext {
             prompt: LocalPrompts.partPrompt(
               title: article.title, part: index + 1, of: parts.count, text: part),
             maxResponseTokens: plan.partAnswerTokens + model.reservedTokens)
-          let clean = TokenEstimate.prefix(LocalContextParser.clip(note, 700), tokens: noteTokens)
+          let clean = TokenEstimate.prefix(LocalNote.clip(note, 700), tokens: noteTokens)
           if !clean.isEmpty { notes.append("(\(index + 1)) \(clean)") }
         } catch LocalModelError.guardrail {
           // One sensitive passage shouldn't sink the whole note; the rest still describes it.
@@ -454,22 +426,47 @@ public enum LocalReadingContext {
     let history = ReadingHistory.select(
       newestFirst, article: text, title: article.title, limit: plan.historyLimit,
       budgetTokens: plan.historyTokens)
+    let vocabulary = LibraryTopics.vocabulary(topics, budgetTokens: plan.topicTokens)
     try Task.checkCancellation()
-    let reply = try await model.respond(
-      instructions: LocalPrompts.contextInstructions(hasHistory: !history.isEmpty),
+    let request = NoteRequest(
+      instructions: LocalPrompts.noteInstructions(hasHistory: !history.isEmpty),
       prompt: LocalPrompts.contextPrompt(
         title: article.title, site: article.site, material: material, isNotes: isNotes,
-        history: history),
+        history: history, topics: vocabulary),
+      relatesToHistory: !history.isEmpty,
       maxResponseTokens: plan.answerTokens + model.reservedTokens)
+    func context(_ draft: NoteDraft) -> ReadingContext {
+      let note = LocalNote.resolve(draft, history: history, vocabulary: vocabulary)
+      return ReadingContext(
+        itemId: article.id, contentVersion: article.contentVersion, generatedAt: timestamp(now),
+        model: model.label, historyCount: history.count, summary: note.summary,
+        buildsOn: note.buildsOn, covered: note.covered, newIdeas: note.newIdeas,
+        keyPoints: note.keyPoints, historyTotal: finishedTotal, excerpted: excerpted,
+        gist: note.gist, topics: note.topics)
+    }
+    var draft: NoteDraft?
+    if let partial {
+      do {
+        for try await snapshot in model.streamNote(request) {
+          draft = snapshot
+          partial(context(snapshot))
+        }
+      } catch LocalModelError.malformedAnswer {
+        // Cut off at the answer cap (or not matching the schema) after the note was mostly
+        // written: keep what arrived when it has a summary, rather than losing the whole note.
+        guard let last = draft, !context(last).summary.isEmpty else {
+          throw LocalModelError.malformedAnswer
+        }
+      }
+    } else {
+      draft = try await model.respondNote(request)
+    }
     try Task.checkCancellation()
-    let draft = try LocalContextParser.parse(reply, history: history)
+    guard let draft else { throw LocalModelError.emptyAnswer }
+    let result = context(draft)
+    guard !result.summary.isEmpty else { throw LocalModelError.emptyAnswer }
     progress(Progress(step: .relating, fraction: 1))
-    return ReadingContext(
-      itemId: article.id, contentVersion: article.contentVersion, generatedAt: timestamp(now),
-      model: model.label, historyCount: history.count, summary: draft.summary,
-      buildsOn: draft.buildsOn, covered: draft.covered,
-      newIdeas: history.isEmpty ? [] : draft.newIdeas,
-      keyPoints: draft.keyPoints, historyTotal: finishedTotal, excerpted: excerpted)
+    return result
   }
 
   /// Fractional seconds, like the server's timestamps, so string comparison orders them.

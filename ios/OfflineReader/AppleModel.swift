@@ -77,6 +77,12 @@ struct UnavailableModel: LocalLanguageModel {
   {
     AsyncThrowingStream { $0.finish(throwing: LocalModelError.unavailable(.requiresNewerSystem)) }
   }
+  func respondNote(_ request: NoteRequest) async throws -> NoteDraft {
+    throw LocalModelError.unavailable(.requiresNewerSystem)
+  }
+  func streamNote(_ request: NoteRequest) -> AsyncThrowingStream<NoteDraft, Error> {
+    AsyncThrowingStream { $0.finish(throwing: LocalModelError.unavailable(.requiresNewerSystem)) }
+  }
 }
 
 #if canImport(FoundationModels)
@@ -148,6 +154,121 @@ struct UnavailableModel: LocalLanguageModel {
         continuation.onTermination = { _ in task.cancel() }
       }
     }
+    func respondNote(_ request: NoteRequest) async throws -> NoteDraft {
+      let session = LanguageModelSession(model: model, instructions: request.instructions)
+      let options = options(request.maxResponseTokens)
+      do {
+        if request.relatesToHistory {
+          return GuidedNotes.draft(
+            try await session.respond(
+              to: request.prompt, generating: GuidedRelatedNote.self, options: options
+            ).content.asPartiallyGenerated())
+        }
+        return GuidedNotes.draft(
+          try await session.respond(to: request.prompt, generating: GuidedNote.self, options: options)
+            .content.asPartiallyGenerated())
+      } catch { throw AppleModelErrors.map(error) }
+    }
+    func streamNote(_ request: NoteRequest) -> AsyncThrowingStream<NoteDraft, Error> {
+      let model = self.model
+      let options = options(request.maxResponseTokens)
+      return AsyncThrowingStream { continuation in
+        let task = Task {
+          do {
+            let session = LanguageModelSession(model: model, instructions: request.instructions)
+            if request.relatesToHistory {
+              for try await snapshot in session.streamResponse(
+                to: request.prompt, generating: GuidedRelatedNote.self, options: options)
+              {
+                continuation.yield(GuidedNotes.draft(snapshot.content))
+              }
+            } else {
+              for try await snapshot in session.streamResponse(
+                to: request.prompt, generating: GuidedNote.self, options: options)
+              {
+                continuation.yield(GuidedNotes.draft(snapshot.content))
+              }
+            }
+            continuation.finish()
+          } catch { continuation.finish(throwing: AppleModelErrors.map(error)) }
+        }
+        continuation.onTermination = { _ in task.cancel() }
+      }
+    }
+  }
+
+  /// The note's schema for Apple's guided generation. The model writes the properties in this
+  /// order, so the summary arrives first and a sheet fills from the top; the one-line gist and the
+  /// topics come last, after the model has worked through the article. Descriptions and limits
+  /// are part of the prompt (the schema is included), so they stay short. References are list
+  /// numbers, resolved and checked in ReaderCore (`LocalNote.resolve`). Word limits and counts
+  /// must match `NoteSchema` in ReaderCore, which sizes the answer cap from them.
+  @available(iOS 26.0, macOS 26.0, *)
+  @Generable
+  struct GuidedNote {
+    @Guide(description: "At most 80 words on what the article argues or reports.")
+    var summary: String
+    @Guide(description: "The article's main points, at most 20 words each.", .maximumCount(5))
+    var keyPoints: [String]
+    @Guide(description: "One sentence of at most 20 words on why this article is worth reading.")
+    var whyRead: String
+    @Guide(description: "Short lower-case topic tags.", .count(2...4))
+    var topics: [String]
+  }
+
+  /// `GuidedNote` with the relations to finished articles, used when the prompt lists them.
+  @available(iOS 26.0, macOS 26.0, *)
+  @Generable
+  struct GuidedRelatedNote {
+    @Guide(
+      description:
+        "At most 80 words on what the article argues or reports, framed against what the reader has read."
+    )
+    var summary: String
+    @Guide(description: "The article's main points, at most 20 words each.", .maximumCount(5))
+    var keyPoints: [String]
+    @Guide(
+      description: "Finished articles this one extends, updates or depends on.", .maximumCount(3))
+    var buildsOn: [GuidedReference]
+    @Guide(
+      description: "Finished articles that already covered points made here.", .maximumCount(3))
+    var alreadyCovered: [GuidedReference]
+    @Guide(
+      description: "Points the finished articles don't cover, at most 20 words each.",
+      .maximumCount(4))
+    var newHere: [String]
+    @Guide(description: "One sentence of at most 20 words on why this article is worth reading.")
+    var whyRead: String
+    @Guide(description: "Short lower-case topic tags.", .count(2...4))
+    var topics: [String]
+  }
+
+  @available(iOS 26.0, macOS 26.0, *)
+  @Generable
+  struct GuidedReference {
+    @Guide(description: "The finished article's number in the list: 3 for R3.")
+    var article: Int
+    @Guide(description: "How the two relate, at most 25 words.")
+    var note: String
+  }
+
+  /// Converts generated (or partially generated) notes to ReaderCore's `NoteDraft`.
+  @available(iOS 26.0, macOS 26.0, *)
+  enum GuidedNotes {
+    static func draft(_ note: GuidedNote.PartiallyGenerated) -> NoteDraft {
+      NoteDraft(
+        summary: note.summary, keyPoints: note.keyPoints, whyRead: note.whyRead,
+        topics: note.topics)
+    }
+    static func draft(_ note: GuidedRelatedNote.PartiallyGenerated) -> NoteDraft {
+      NoteDraft(
+        summary: note.summary, keyPoints: note.keyPoints, buildsOn: note.buildsOn.map(references),
+        alreadyCovered: note.alreadyCovered.map(references), newHere: note.newHere,
+        whyRead: note.whyRead, topics: note.topics)
+    }
+    static func references(_ list: [GuidedReference.PartiallyGenerated]) -> [NoteDraft.Reference] {
+      list.map { NoteDraft.Reference(article: $0.article, note: $0.note) }
+    }
   }
 
   /// Maps FoundationModels errors to `LocalModelError`. iOS 27 replaced
@@ -168,6 +289,9 @@ struct UnavailableModel: LocalLanguageModel {
         case .assetsUnavailable: return LocalModelError.unavailable(.modelNotReady)
         case .rateLimited, .concurrentRequests: return LocalModelError.busy
         case .refusal: return LocalModelError.refused
+        // Guided generation produced something that doesn't fit the note's schema.
+        // On iOS 26 this is also how an answer cut off at the cap is reported.
+        case .decodingFailure: return LocalModelError.malformedAnswer
         default: return LocalModelError.failed
         }
       }
@@ -198,6 +322,9 @@ struct UnavailableModel: LocalLanguageModel {
           default: return .failed
           }
         }
+        // iOS 27 reports a structured answer it can't read (for example one cut off at the
+        // answer cap) as a parsing error instead of `decodingFailure`.
+        if error is GeneratedContent.ParsingError { return .malformedAnswer }
         if error is SystemLanguageModel.Error { return .unavailable(.modelNotReady) }
         if error is LanguageModelSession.Error { return .busy }
         return nil
@@ -266,6 +393,58 @@ struct UnavailableModel: LocalLanguageModel {
                 to: prompt, options: options, contextOptions: context)
               {
                 continuation.yield(snapshot.content)
+              }
+              continuation.finish()
+            } catch { continuation.finish(throwing: AppleModelErrors.map(error)) }
+          }
+          continuation.onTermination = { _ in task.cancel() }
+        }
+      }
+      /// Notes use the same guided generation as on the device (the model reports the
+      /// `guidedGeneration` capability; checked on macOS 27.2.1), with the schema in the prompt.
+      private var noteContext: ContextOptions {
+        ContextOptions(includeSchemaInPrompt: true, reasoningLevel: .light)
+      }
+      func respondNote(_ request: NoteRequest) async throws -> NoteDraft {
+        let session = LanguageModelSession(model: model, instructions: request.instructions)
+        let options = options(request.maxResponseTokens)
+        do {
+          if request.relatesToHistory {
+            return GuidedNotes.draft(
+              try await session.respond(
+                to: request.prompt, generating: GuidedRelatedNote.self, options: options,
+                contextOptions: noteContext
+              ).content.asPartiallyGenerated())
+          }
+          return GuidedNotes.draft(
+            try await session.respond(
+              to: request.prompt, generating: GuidedNote.self, options: options,
+              contextOptions: noteContext
+            ).content.asPartiallyGenerated())
+        } catch { throw AppleModelErrors.map(error) }
+      }
+      func streamNote(_ request: NoteRequest) -> AsyncThrowingStream<NoteDraft, Error> {
+        let model = self.model
+        let options = options(request.maxResponseTokens)
+        let context = noteContext
+        return AsyncThrowingStream { continuation in
+          let task = Task {
+            do {
+              let session = LanguageModelSession(model: model, instructions: request.instructions)
+              if request.relatesToHistory {
+                for try await snapshot in session.streamResponse(
+                  to: request.prompt, generating: GuidedRelatedNote.self, options: options,
+                  contextOptions: context)
+                {
+                  continuation.yield(GuidedNotes.draft(snapshot.content))
+                }
+              } else {
+                for try await snapshot in session.streamResponse(
+                  to: request.prompt, generating: GuidedNote.self, options: options,
+                  contextOptions: context)
+                {
+                  continuation.yield(GuidedNotes.draft(snapshot.content))
+                }
               }
               continuation.finish()
             } catch { continuation.finish(throwing: AppleModelErrors.map(error)) }

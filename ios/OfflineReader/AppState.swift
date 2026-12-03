@@ -46,6 +46,18 @@ import SwiftUI
   @Published var readingContextEnabled = false
   /// Apple's on-device model, for reading context and article questions on any account.
   let localAI = LocalAI()
+  /// Saved notes' one-line gists and topics for the items' current content, for Library rows,
+  /// search and the Topics filter.
+  @Published private(set) var notes: [String: NoteDigest] = [:]
+  func reloadNotes() {
+    notes = LibraryTopics.current((try? store?.noteDigests()) ?? [:], items: items)
+  }
+  /// Refreshes one article's entry after its note is saved, without rereading every note.
+  func updateNote(_ context: ReadingContext) {
+    guard items.contains(where: { $0.id == context.itemId && $0.contentVersion == context.contentVersion })
+    else { return }
+    notes[context.itemId] = NoteDigest(context)
+  }
   @Published var sharingMessage: String?
   private var shareStore: SharedSaveStore?
   @Published var lastSync: String =
@@ -136,6 +148,7 @@ import SwiftUI
       items = try store?.items() ?? []
       readingUndo = try store?.readingUndo()
       wordCounts = try store?.wordCounts() ?? [:]
+      reloadNotes()
       SystemIntegration.update(items: items, store: store, words: wordCounts) { item in
         (try? self.store?.readingPosition(item.id)) ?? item.progress
       }
@@ -332,7 +345,8 @@ import SwiftUI
     guard let api, let context = try? await api.readingContext(item.id),
       context.contentVersion == item.contentVersion
     else { return nil }
-    guard (try? store?.saveServerReadingContext(context)) != nil else { return nil }
+    guard let stored = try? store?.saveServerReadingContext(context) else { return nil }
+    updateNote(stored)
     return localReadingContext(item)
   }
   /// Writes a note: on this device when Apple's model is available (any account, no network),
@@ -346,6 +360,7 @@ import SwiftUI
     guard let api else { throw APIError(message: "Sign in to generate reading context.") }
     let context = try await api.generateReadingContext(item.id, regenerate: regenerate)
     try? store?.saveReadingContext(context)
+    updateNote(context)
     return context
   }
   /// Saves a link from the Save sheet. It returns once the server has accepted the link; the
@@ -680,7 +695,9 @@ import SwiftUI
             keyPoints: onDeviceNote
               ? ["Fewer status indicators make a library calmer", "Undo replaces confirmation dialogs"]
               : nil,
-            historyTotal: onDeviceNote ? 1 : nil, excerpted: onDeviceNote ? true : nil
+            historyTotal: onDeviceNote ? 1 : nil, excerpted: onDeviceNote ? true : nil,
+            gist: onDeviceNote ? "A short case for reading without badges and alerts." : nil,
+            topics: onDeviceNote ? ["calm technology", "reading habits", "notifications"] : nil
           ))
         self.store = store
         self.session = Session(token: "synthetic-preview-session", ownerId: UUID().uuidString)

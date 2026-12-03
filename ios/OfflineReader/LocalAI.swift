@@ -15,6 +15,8 @@ import ReaderCore
     let itemID: String
     var quiet: Bool
     var progress: LocalReadingContext.Progress?
+    /// The note so far while its final call streams, so the sheet fills in as it's written.
+    var partial: ReadingContext?
   }
   enum InputError: LocalizedError {
     case notDownloaded
@@ -209,6 +211,15 @@ import ReaderCore
     holds = max(0, holds - 1)
     pump()
   }
+  /// Removes a suggested topic from an article's note. It stays removed when the note is
+  /// regenerated (`ReadingContext.keepingTopicChoices`).
+  func removeTopic(_ topic: String, from item: ReadingItem) {
+    guard let store = state?.store, let note = try? store.readingContext(item) else { return }
+    let edited = note.removing(topic: topic)
+    try? store.saveReadingContext(edited)
+    saved += 1
+    state?.updateNote(edited)
+  }
   func reset() {
     queue.removeAll()
     attempted.removeAll()
@@ -286,18 +297,29 @@ import ReaderCore
             throw LeftForPrivateCloud()
           }
         }
+        // An explicit request streams its final call so the sheet fills in. Quiet work makes
+        // plain requests: nobody watches it (an open sheet pauses it), and later background work
+        // will use the same path, since Apple advises against streaming in the background.
+        let showPartial: @Sendable (ReadingContext) -> Void = { note in
+          Task { @MainActor in
+            if self.job?.itemID == id { self.job?.partial = note }
+          }
+        }
         let outcome = try await LocalReadingContext.write(
           article: inputs.article, history: inputs.history, finishedTotal: inputs.finishedTotal,
-          onDevice: model, privateCloud: quiet ? nil : cloud,
+          topics: inputs.topics, onDevice: model, privateCloud: quiet ? nil : cloud,
           progress: { progress in
             Task { @MainActor in
               if self.job?.itemID == id { self.job?.progress = progress }
             }
-          })
+          },
+          partial: quiet ? nil : showPartial)
         try Task.checkCancellation()
-        try store.saveReadingContext(outcome.context)
+        let context = outcome.context.keepingTopicChoices(of: try? store.readingContext(item))
+        try store.saveReadingContext(context)
         self.saved += 1
-        return outcome.context
+        self.state?.updateNote(context)
+        return context
       } catch {
         // FoundationModels may throw its own error when cancelled; a pause isn't a failure.
         if Task.isCancelled { throw CancellationError() }
@@ -314,7 +336,9 @@ import ReaderCore
   }
 
   nonisolated static func inputs(_ item: ReadingItem, items: [ReadingItem], store: LocalStore)
-    throws -> (article: LocalArticle, history: [HistoryEntry], finishedTotal: Int)
+    throws -> (
+      article: LocalArticle, history: [HistoryEntry], finishedTotal: Int, topics: [String]
+    )
   {
     guard let text = try store.articleText(item.id), !text.isEmpty else {
       throw InputError.notDownloaded
@@ -324,10 +348,14 @@ import ReaderCore
       try? store.openingText($0.id, characters: 400)
     }
     let site = item.siteName ?? item.sourceUrl.flatMap { URL(string: $0)?.host }
+    // The library's topics, most used first, so the new note's tags reuse them.
+    let library = items.filter { !$0.isTrashed && !$0.deleted }
+    let topics = LibraryTopics.counts((try? store.noteDigests()) ?? [:], items: library)
+      .map(\.topic)
     return (
       LocalArticle(
         id: item.id, contentVersion: item.contentVersion, title: item.title, site: site, text: text),
-      history, finished.count
+      history, finished.count, topics
     )
   }
 }
