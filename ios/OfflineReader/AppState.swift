@@ -359,8 +359,8 @@ import SwiftUI
     guard readingContextEnabled else { throw LocalModelError.unavailable(localAI.availability) }
     guard let api else { throw APIError(message: "Sign in to generate reading context.") }
     let context = try await api.generateReadingContext(item.id, regenerate: regenerate)
-    try? store?.saveReadingContext(context)
-    updateNote(context)
+    // The Library's note line changes only once the note is stored (3 December 2026).
+    if (try? store?.saveReadingContext(context)) != nil { updateNote(context) }
     return context
   }
   /// Saves a link from the Save sheet. It returns once the server has accepted the link; the

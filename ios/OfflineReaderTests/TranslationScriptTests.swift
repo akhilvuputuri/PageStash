@@ -33,6 +33,7 @@ import XCTest
       <h2>Titre</h2>
       <p id="link">Un <a href="https://example.com">lien</a> ici.</p>
       <pre><code>let x = 1</code></pre>
+      <div id="bare"><pre>plain   preformatted</pre></div>
       <p>Du <code>code</code> en ligne.</p>
       <p id="br">Ligne   un<br>Ligne deux</p>
       <p><code>npm install reader</code> :</p>
@@ -94,5 +95,8 @@ import XCTest
     XCTAssertEqual(restoredBreak, ["Ligne   un<br>Ligne deux", ""])
     let code = try await html(web, "pre")
     XCTAssertEqual(code, "<code>let x = 1</code>")
+    // A block wrapping a bare pre is never a translation block, so it is never flattened.
+    let bare = try await html(web, "#bare")
+    XCTAssertEqual(bare, "<pre>plain   preformatted</pre>")
   }
 }

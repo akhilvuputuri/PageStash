@@ -216,6 +216,28 @@ final class ListeningTests: XCTestCase {
       .show(follow: false))
   }
 
+  func testASystemCancelResynthesisesOnceThenGivesUp() {
+    var synthesis = ListeningSynthesis()
+    XCTAssertEqual(synthesis.cancelled(0), .ignore, "Nothing is being synthesised")
+    synthesis.started(4)
+    XCTAssertEqual(synthesis.cancelled(3), .ignore, "A late cancel for an earlier sentence")
+    XCTAssertEqual(synthesis.cancelled(4), .retry)
+    synthesis.started(4)
+    XCTAssertEqual(synthesis.cancelled(4), .giveUp, "The same sentence cancelled again")
+    XCTAssertFalse(synthesis.isSynthesizing)
+    // A sentence that synthesised fine lets the next one be retried once too.
+    synthesis.started(5)
+    XCTAssertEqual(synthesis.cancelled(5), .retry)
+    synthesis.started(5)
+    synthesis.finished()
+    synthesis.started(6)
+    XCTAssertEqual(synthesis.cancelled(6), .retry)
+    // A seek or pause starts over.
+    synthesis.reset()
+    synthesis.started(6)
+    XCTAssertEqual(synthesis.cancelled(6), .retry)
+  }
+
   func testPausedListenHighlightsWithoutMovingThePage() {
     // Paused: the reader may have read on; reopening must not scroll back to the paused sentence.
     XCTAssertEqual(

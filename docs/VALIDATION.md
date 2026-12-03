@@ -1185,6 +1185,26 @@ Branch `fix/extraction-sandbox`, on `e0ae7f4` (the reviewed head of `fix/backend
   - **Added owner check.** (8) With the iPhone's language set to a regional English (for example English (Singapore) or English (India)), a French article still shows Translate to English.
 
 
+### Review follow-ups for the 3 December features (3 December 2026, branch `fix/review-followups`, not merged)
+
+- **What changed.** The non-blocking findings from today's independent reviews, each checked against the code first.
+  - **L1 (Listen).** A synthesizer cancel the app didn't make re-synthesises only the sentence currently being synthesised, and only once; a second cancel of that sentence pauses and shows the existing "Audio isn't available right now" notice. A late cancel for an earlier sentence is ignored, so it can't start a second synthesis. Decision in `ListeningSynthesis` (ReaderCore).
+  - **I1 (App Intents).** Get Article Text and the plain-text export collect the item, link and summary on the main actor, then read and parse the article file off it.
+  - **I2.** `ArticleFilters.savedDate` uses two shared formatters; `SpotlightSync.addedDate` now calls it instead of building its own.
+  - **I3.** Spotlight signatures include collections, the note's topics and Done Reading, so the entity stored with each Spotlight item is refreshed when they change (every article re-indexes once after this change). Percent Read is deliberately left out: it changes with every scroll and would re-index constantly, so the Spotlight copy's percentage may be stale. Note: topics come from `AppState.notes` as of the next library reload.
+  - **B1 (Prepare).** A run counter: a continued-processing submission that fails after Cancel and a new Prepare leaves the new preparation alone and starts no foreground run beside it; one that succeeds late is withdrawn.
+  - **B2.** Long articles left for Private Cloud Compute are skipped by charging runs only while the switch is on and the private cloud status (last checked in the foreground) is available. Entries for articles no longer in the library, or whose content version changed, are pruned when the app schedules a charging run.
+  - **B3.** The continued task's progress is monotonic (`NoteBackfill.progressUnits` never returns less than what was shown).
+  - **T1 (Translation).** Each run first applies every stored translation, and blocks that another run translated meanwhile are applied instead of only skipped, so a batch that arrived after Stop then Translate is shown.
+  - **T2.** Blocks containing a `pre` are not translation blocks.
+  - **T3.** The Reading Context translation resets `working` on every exit, including cancellation, so the button can't stay disabled with a spinner.
+  - **S1 (Structured notes).** With no finished articles, the plan uses the smaller answer cap (369) and no history budget, and the room goes to the article text (direct limit 2,514 estimated tokens on a 4,096 window, from 1,259); each request's cap follows whether the selected history is empty. `PrivateCloudPolicy.isLong` still uses the with-relations plan (decision: left unchanged to keep this minimal).
+  - **S2.** The server generation path updates the Library's note entry only after the note is saved. The same pattern in `LocalAI.removeTopic` was fixed too.
+  - **W1.** Skipped as briefed; nothing broken was seen.
+  - ARCHITECTURE.md has dated notes at the budget, Notes While Charging, App Intents entity, Listen and Translation sections. README unchanged (no behaviour it describes changed).
+- **Tested (locally, Xcode 27.2 on macOS 27.2.1).** `swift test` in `ios/ReaderCore`: 204 tests, 0 failures, including new `ListeningTests.testASystemCancelResynthesisesOnceThenGivesUp` (L1), `SpotlightSyncTests.testTheEntityFieldsSpotlightStoresChangeTheSignatureButReadingProgressDoesNot` (I3), `NoteBackfillTests.testLongArticlesWaitForThePrivateCloudOnlyWhileItIsAllowedAndAvailable` (B2) and `testPreparationProgressNeverStepsBack` (B3), `LocalModelTests.testANoteWithoutHistoryAsksOnlyForTheSmallerAnswer` and new Plan assertions (S1); the existing `savedDate`/`addedDate` tests cover I2. `PrivateCloudTests` and the topic-budget test now expect the no-history cap and plan. `TranslationScriptTests` adds a `div` wrapping a bare `pre`: it is not extracted and stays untouched (T2). `ArticleIntentsTests` awaits the now-async export (I1). Unsigned `xcodebuild` builds for generic iOS device and the simulator: both succeeded. Headless `xcodebuild test` on an iOS 27.2 simulator (iPhone 18 Pro): 41 of 41 passed. `ci_post_clone.sh`: project matches the generator.
+- **Not verified.** L1, B1, T1 and T3 are timing paths in app code with no unit test (the synthesizer, `BGTaskScheduler` and Translation sessions can't be driven in tests here); they were checked by reading. B2's availability check uses the status last refreshed in the foreground. The Xcode 16.4 (CI) compile, since it is not installed here; no new SDK symbols are used.
+
 ## Not yet tested
 
 - On-device Reading Context against Apple's real on-device model: prompt fit, part sizes, parse success, output quality, guardrail refusals, injection resistance, latency per note and question answers. The development Mac reported `modelNotReady` throughout 12 November 2026.

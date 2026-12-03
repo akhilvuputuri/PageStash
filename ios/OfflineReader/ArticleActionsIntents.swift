@@ -29,17 +29,20 @@ extension ArticleLibrary {
       source: ArticleRow.source(item), words: state.wordCounts[item.id],
       topics: state.notes[item.id]?.topics ?? [])
   }
-  /// The downloaded article's text, as Listen reads it; nil when it isn't on this device.
-  static func text(_ item: ReadingItem) -> String? {
-    guard let url = try? AppState.shared.store?.readerURL(item.id),
-      let html = try? String(contentsOf: url, encoding: .utf8)
-    else { return nil }
+  /// The downloaded article's text, as Listen reads it; nil when it isn't on this device. The file
+  /// is read and parsed off the main actor (update, 3 December 2026).
+  static func text(_ item: ReadingItem) async -> String? {
+    guard let url = try? AppState.shared.store?.readerURL(item.id) else { return nil }
+    return await Task.detached(priority: .userInitiated) { readText(url) }.value
+  }
+  nonisolated private static func readText(_ url: URL) -> String? {
+    guard let html = try? String(contentsOf: url, encoding: .utf8) else { return nil }
     let text = ArticleText.plainText(html: html)
     return text.isEmpty ? nil : text
   }
   /// The article as plain text for another app: details, the saved note's summary and the text.
   /// An article no longer in the library on this iPhone exports what the entity carries.
-  static func exportText(_ entity: ArticleEntity) -> String {
+  static func exportText(_ entity: ArticleEntity) async -> String {
     guard AppState.shared.session != nil || AppState.shared.previewMode,
       let item = LibraryQueries.openable(AppState.shared.items).first(where: { $0.id == entity.id })
     else {
@@ -47,9 +50,12 @@ extension ArticleLibrary {
         title: entity.title, source: entity.source, author: entity.author, link: entity.link,
         summary: nil, body: nil)
     }
+    // The item, link and summary are read on the main actor first; then the text, off it.
+    let summary = AppState.shared.localReadingContext(item)?.summary
+    let body = await text(item)
     return ArticleFilters.plainText(
       title: item.title, source: ArticleRow.source(item), author: item.author, link: item.webURL,
-      summary: AppState.shared.localReadingContext(item)?.summary, body: text(item))
+      summary: summary, body: body)
   }
   /// Archives an article or moves it back to the Library, as the Library's row action does
   /// (local store, then a sync). Throws when the change couldn't be saved.
@@ -164,7 +170,7 @@ struct GetArticleTextIntent: AppIntent {
   static var parameterSummary: some ParameterSummary { Summary("Get the text of \(\.$article)") }
   @MainActor func perform() async throws -> some IntentResult & ReturnsValue<String> {
     let item = try ArticleLibrary.item(article.id)
-    guard let text = ArticleLibrary.text(item) else {
+    guard let text = await ArticleLibrary.text(item) else {
       throw ArticleActionError.notDownloaded(item.title)
     }
     return .result(value: text)

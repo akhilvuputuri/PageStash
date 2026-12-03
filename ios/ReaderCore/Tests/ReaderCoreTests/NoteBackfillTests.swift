@@ -244,4 +244,38 @@ final class NoteBackfillTests: XCTestCase {
       hasNote: { noted.contains($0.id) })
     XCTAssertEqual(tally, NoteBackfill.Tally(handled: 2, downloaded: 1, downloading: 0))
   }
+
+  func testLongArticlesWaitForThePrivateCloudOnlyWhileItIsAllowedAndAvailable() {
+    let left: Set<String> = ["a:1"]
+    XCTAssertTrue(
+      NoteBackfill.isLeftForPrivateCloud("a:1", left: left, allowed: true, cloudAvailable: true))
+    XCTAssertFalse(
+      NoteBackfill.isLeftForPrivateCloud("a:1", left: left, allowed: true, cloudAvailable: false),
+      "Not entitled or not eligible: write it on the device")
+    XCTAssertFalse(
+      NoteBackfill.isLeftForPrivateCloud("a:1", left: left, allowed: false, cloudAvailable: true))
+    XCTAssertFalse(
+      NoteBackfill.isLeftForPrivateCloud("a:2", left: left, allowed: true, cloudAvailable: true),
+      "New content")
+  }
+
+  func testPreparationProgressNeverStepsBack() {
+    var shown = 0
+    func step(_ done: Int, _ fraction: Double) -> Int {
+      let units = NoteBackfill.progressUnits(done: done, total: 3, noteFraction: fraction, shown: shown)
+      XCTAssertEqual(units.total, 300)
+      shown = units.completed
+      return shown
+    }
+    XCTAssertEqual(step(0, 0.5), 50)
+    XCTAssertEqual(step(0, 0.9), 90)
+    // The note finished: its fraction is 0 before the count goes up.
+    XCTAssertEqual(step(0, 0), 90)
+    XCTAssertEqual(step(1, 0), 100)
+    XCTAssertEqual(step(1, 0.4), 140)
+    XCTAssertEqual(step(3, 0), 300)
+    XCTAssertEqual(step(5, 1), 300, "Never past the total")
+    XCTAssertEqual(
+      NoteBackfill.progressUnits(done: 0, total: 0, noteFraction: .nan, shown: 0).total, 100)
+  }
 }

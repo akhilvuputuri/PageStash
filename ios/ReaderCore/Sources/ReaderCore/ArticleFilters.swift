@@ -46,13 +46,21 @@ public enum ArticleFilters {
 
   /// When the article was saved, from the server's ISO 8601 time (`toISOString` adds
   /// milliseconds; older and preview items have none).
+  /// Update, 3 December 2026: two shared formatters (`ISO8601DateFormatter` is thread-safe), not
+  /// a new one per article.
   public static func savedDate(_ capturedAt: String) -> Date? {
+    fractionalFormatter.date(from: capturedAt) ?? wholeSecondFormatter.date(from: capturedAt)
+  }
+  private static let fractionalFormatter: ISO8601DateFormatter = {
     let formatter = ISO8601DateFormatter()
     formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    if let date = formatter.date(from: capturedAt) { return date }
+    return formatter
+  }()
+  private static let wholeSecondFormatter: ISO8601DateFormatter = {
+    let formatter = ISO8601DateFormatter()
     formatter.formatOptions = [.withInternetDateTime]
-    return formatter.date(from: capturedAt)
-  }
+    return formatter
+  }()
 
   static func fold(_ text: String) -> String {
     text.trimmingCharacters(in: .whitespacesAndNewlines)

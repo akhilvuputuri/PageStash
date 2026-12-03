@@ -31,6 +31,28 @@ final class SpotlightSyncTests: XCTestCase {
       SpotlightSync.signature(a, words: nil), SpotlightSync.signature(a, words: 120))
   }
 
+  func testTheEntityFieldsSpotlightStoresChangeTheSignatureButReadingProgressDoesNot() {
+    let a = item("a")
+    let base = SpotlightSync.signature(a, words: 120, topics: ["volcanoes"])
+    var collected = a
+    collected.collections = ["Weekend"]
+    XCTAssertNotEqual(SpotlightSync.signature(collected, words: 120, topics: ["volcanoes"]), base)
+    XCTAssertNotEqual(SpotlightSync.signature(a, words: 120, topics: ["geology"]), base)
+    var done = a
+    done.archived = true
+    done.progress = 1
+    var archived = a
+    archived.archived = true
+    XCTAssertNotEqual(
+      SpotlightSync.signature(done, words: 120, topics: ["volcanoes"]),
+      SpotlightSync.signature(archived, words: 120, topics: ["volcanoes"]), "Done Reading")
+    var reading = a
+    reading.progress = 0.4
+    XCTAssertEqual(
+      SpotlightSync.signature(reading, words: 120, topics: ["volcanoes"]), base,
+      "Scrolling doesn't re-index the article")
+  }
+
   func testAFailedWriteKeepsArticlesRecordedSoTheyAreRetriedOrRemoved() {
     let plan = SpotlightSync.Plan(upsert: ["a": "s1"], remove: ["gone"])
     let failed = SpotlightSync.record(

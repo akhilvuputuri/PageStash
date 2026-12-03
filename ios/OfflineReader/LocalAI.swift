@@ -112,9 +112,20 @@ import ReaderCore
   }
 
   /// Whether quiet work left this article for the private cloud, which is still allowed, so an
-  /// unattended run wouldn't write it.
+  /// unattended run wouldn't write it. Update, 3 December 2026: and still available (entitled and
+  /// eligible, as last checked in the foreground); otherwise charging runs write it on the device.
   func isLeftForPrivateCloud(_ item: ReadingItem) -> Bool {
-    allowsPrivateCloud && leftForCloud.contains(Self.key(item))
+    NoteBackfill.isLeftForPrivateCloud(
+      Self.key(item), left: leftForCloud, allowed: allowsPrivateCloud,
+      cloudAvailable: privateCloudStatus == .available)
+  }
+  /// Forgets articles left for the private cloud that are no longer in the library (or whose
+  /// content changed since).
+  func pruneLeftForPrivateCloud(_ items: [ReadingItem]) {
+    let kept = leftForCloud.intersection(items.map(Self.key))
+    guard kept != leftForCloud else { return }
+    leftForCloud = kept
+    UserDefaults.standard.set(Array(leftForCloud), forKey: Self.leftForCloudKey)
   }
   private func rememberLeftForPrivateCloud(_ item: ReadingItem) {
     guard leftForCloud.insert(Self.key(item)).inserted else { return }
@@ -234,7 +245,7 @@ import ReaderCore
   func removeTopic(_ topic: String, from item: ReadingItem) {
     guard let store = state?.store, let note = try? store.readingContext(item) else { return }
     let edited = note.removing(topic: topic)
-    try? store.saveReadingContext(edited)
+    guard (try? store.saveReadingContext(edited)) != nil else { return }
     saved += 1
     state?.updateNote(edited)
   }

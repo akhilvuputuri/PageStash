@@ -11,9 +11,7 @@ public enum SpotlightSync {
   /// When the article was saved, from its ISO 8601 `capturedAt` (with or without fractional
   /// seconds). Nil when it doesn't parse.
   public static func addedDate(_ item: ReadingItem) -> Date? {
-    let fractional = ISO8601DateFormatter()
-    fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    return fractional.date(from: item.capturedAt) ?? ISO8601DateFormatter().date(from: item.capturedAt)
+    ArticleFilters.savedDate(item.capturedAt)
   }
   /// Articles Spotlight shows: prepared and not in Trash (or deleted).
   public static func visible(_ items: [ReadingItem]) -> [ReadingItem] {
@@ -21,11 +19,19 @@ public enum SpotlightSync {
   }
   /// A launch-independent digest of what is indexed for one article. The word count stands in for
   /// the text: it appears when the article downloads and changes with its content.
-  public static func signature(_ item: ReadingItem, words: Int?) -> String {
+  ///
+  /// Update, 3 December 2026: the article entity stored with each Spotlight item also carries
+  /// collections, the note's topics and Done Reading, so they are in the signature too (changing
+  /// it re-indexes every article once). Percent Read is left out on purpose: it changes with every
+  /// scroll and would re-index the article each time, so the entity snapshot Spotlight holds may
+  /// show an older percentage. Shortcuts and Siri queries read the live library, not that copy.
+  public static func signature(_ item: ReadingItem, words: Int?, topics: [String] = []) -> String {
     var value: UInt64 = 0xcbf2_9ce4_8422_2325
     let fields = [
       item.title, item.archived ? "1" : "0", item.siteName ?? "", item.author ?? "",
       item.sourceUrl ?? "", item.kind, String(item.contentVersion), String(words ?? 0),
+      item.collections.joined(separator: "\u{2}"), topics.joined(separator: "\u{2}"),
+      ArticleFilters.isDone(item) ? "1" : "0",
     ]
     for byte in fields.joined(separator: "\u{1}").utf8 {
       value = (value ^ UInt64(byte)) &* 0x100_0000_01b3

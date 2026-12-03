@@ -406,6 +406,24 @@ final class LocalModelTests: XCTestCase {
         + plan.topicTokens + plan.materialTokens, 4096)
     XCTAssertEqual(plan.historyLimit, 22)
     XCTAssertEqual(plan.directTokens, 1259)
+    // No finished articles: the smaller answer cap, no history list, and the room goes to the text.
+    let solo = LocalReadingContext.Plan(contextTokens: 4096, relations: false)
+    XCTAssertEqual(solo.answerTokens, 369)
+    XCTAssertEqual(solo.historyTokens, 0)
+    XCTAssertEqual(solo.directTokens, 2514)
+    XCTAssertLessThanOrEqual(
+      LocalReadingContext.Plan.instructionTokens + solo.answerTokens + solo.topicTokens
+        + solo.materialTokens, 4096)
+  }
+
+  func testANoteWithoutHistoryAsksOnlyForTheSmallerAnswer() async throws {
+    let model = FakeModel { _, _ in self.sectioned }
+    _ = try await LocalReadingContext.generate(
+      article: article("Magma rises."), history: [], finishedTotal: 0, model: model,
+      now: Date(timeIntervalSince1970: 0))
+    XCTAssertEqual(model.noteRequests.first?.relatesToHistory, false)
+    XCTAssertEqual(
+      model.noteRequests.first?.maxResponseTokens, NoteSchema.maxAnswerTokens(relations: false))
   }
 
   /// Streams one partial note, then fails the way a cut-off structured answer does.
@@ -475,7 +493,7 @@ final class LocalModelTests: XCTestCase {
     XCTAssertLessThan(listed.count, 30)
     XCTAssertLessThanOrEqual(
       listed.reduce(0) { $0 + TokenEstimate.tokens($1) + 1 },
-      LocalReadingContext.Plan(contextTokens: 4096).topicTokens)
+      LocalReadingContext.Plan(contextTokens: 4096, relations: false).topicTokens)
   }
 
   func testAnEmptySummaryIsNotSaved() async {
