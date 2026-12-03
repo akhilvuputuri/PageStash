@@ -215,9 +215,10 @@ import ReaderCore
   /// regenerated (`ReadingContext.keepingTopicChoices`).
   func removeTopic(_ topic: String, from item: ReadingItem) {
     guard let store = state?.store, let note = try? store.readingContext(item) else { return }
-    try? store.saveReadingContext(note.removing(topic: topic))
+    let edited = note.removing(topic: topic)
+    try? store.saveReadingContext(edited)
     saved += 1
-    state?.reloadNotes()
+    state?.updateNote(edited)
   }
   func reset() {
     queue.removeAll()
@@ -296,8 +297,14 @@ import ReaderCore
             throw LeftForPrivateCloud()
           }
         }
-        // Jobs here run only while the app is in the foreground, so the final call streams and
-        // the sheet fills in. Background work would call `write` without `partial`.
+        // An explicit request streams its final call so the sheet fills in. Quiet work makes
+        // plain requests: nobody watches it (an open sheet pauses it), and later background work
+        // will use the same path, since Apple advises against streaming in the background.
+        let showPartial: @Sendable (ReadingContext) -> Void = { note in
+          Task { @MainActor in
+            if self.job?.itemID == id { self.job?.partial = note }
+          }
+        }
         let outcome = try await LocalReadingContext.write(
           article: inputs.article, history: inputs.history, finishedTotal: inputs.finishedTotal,
           topics: inputs.topics, onDevice: model, privateCloud: quiet ? nil : cloud,
@@ -306,16 +313,12 @@ import ReaderCore
               if self.job?.itemID == id { self.job?.progress = progress }
             }
           },
-          partial: { note in
-            Task { @MainActor in
-              if self.job?.itemID == id { self.job?.partial = note }
-            }
-          })
+          partial: quiet ? nil : showPartial)
         try Task.checkCancellation()
         let context = outcome.context.keepingTopicChoices(of: try? store.readingContext(item))
         try store.saveReadingContext(context)
         self.saved += 1
-        self.state?.reloadNotes()
+        self.state?.updateNote(context)
         return context
       } catch {
         // FoundationModels may throw its own error when cancelled; a pause isn't a failure.

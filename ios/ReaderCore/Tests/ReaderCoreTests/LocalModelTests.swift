@@ -359,7 +359,8 @@ final class LocalModelTests: XCTestCase {
     XCTAssertTrue(model.calls[0].prompt.contains("R1 | First"))
     XCTAssertTrue(model.calls[0].prompt.contains("KNOWN TOPICS: geology, Volcanoes"))
     XCTAssertEqual(model.noteRequests.first?.relatesToHistory, true)
-    XCTAssertEqual(model.noteRequests.first?.maxResponseTokens, 700)
+    XCTAssertEqual(
+      model.noteRequests.first?.maxResponseTokens, NoteSchema.maxAnswerTokens(relations: true))
     XCTAssertEqual(context.gist, "Worth it for the maps.")
     XCTAssertEqual(context.topics, ["Volcanoes", "geology"], "Existing tags are reused as spelled")
     XCTAssertEqual(context.itemId, "item")
@@ -393,6 +394,71 @@ final class LocalModelTests: XCTestCase {
       now: Date(timeIntervalSince1970: 0))
     XCTAssertEqual(plain.streamedNotes, 0, "Without a partial handler nothing streams")
     XCTAssertEqual(same, context)
+  }
+
+  func testTheAnswerCapHoldsTheLongestNoteAndThePlanFitsTheWindow() {
+    XCTAssertEqual(NoteSchema.maxAnswerTokens(relations: true), 753)
+    XCTAssertEqual(NoteSchema.maxAnswerTokens(relations: false), 369)
+    let plan = LocalReadingContext.Plan(contextTokens: 4096)
+    XCTAssertGreaterThanOrEqual(plan.answerTokens, NoteSchema.maxAnswerTokens(relations: true))
+    XCTAssertLessThanOrEqual(
+      LocalReadingContext.Plan.instructionTokens + plan.answerTokens + plan.historyTokens
+        + plan.topicTokens + plan.materialTokens, 4096)
+    XCTAssertEqual(plan.historyLimit, 22)
+    XCTAssertEqual(plan.directTokens, 1259)
+  }
+
+  /// Streams one partial note, then fails the way a cut-off structured answer does.
+  final class CutOff: LocalLanguageModel, @unchecked Sendable {
+    let label = "apple-on-device"
+    let contextTokens = 4096
+    let availability = LocalModelAvailability.available
+    let first: NoteDraft
+    init(first: NoteDraft) { self.first = first }
+    func respond(instructions: String, prompt: String, maxResponseTokens: Int) async throws
+      -> String
+    { "Notes." }
+    func stream(instructions: String, prompt: String, maxResponseTokens: Int)
+      -> AsyncThrowingStream<String, Error>
+    { AsyncThrowingStream { $0.finish() } }
+    func respondNote(_ request: NoteRequest) async throws -> NoteDraft {
+      throw LocalModelError.malformedAnswer
+    }
+    func streamNote(_ request: NoteRequest) -> AsyncThrowingStream<NoteDraft, Error> {
+      let first = self.first
+      return AsyncThrowingStream { continuation in
+        continuation.yield(first)
+        continuation.finish(throwing: LocalModelError.malformedAnswer)
+      }
+    }
+  }
+
+  func testACutOffStreamKeepsItsLastPartialNote() async throws {
+    let model = CutOff(
+      first: NoteDraft(
+        summary: "About volcanoes.", keyPoints: ["Magma"],
+        buildsOn: [.init(article: 1, note: nil)]))
+    let context = try await LocalReadingContext.generate(
+      article: article("Magma rises."), history: history, finishedTotal: 2, model: model,
+      partial: { _ in })
+    XCTAssertEqual(context.summary, "About volcanoes.")
+    XCTAssertEqual(context.keyPoints, ["Magma"])
+    XCTAssertEqual(context.buildsOn, [], "A reference without its note is dropped")
+    XCTAssertEqual(context.topics, [])
+    // Without a summary there is nothing worth saving.
+    let empty = CutOff(first: NoteDraft(summary: ""))
+    do {
+      _ = try await LocalReadingContext.generate(
+        article: article("Magma rises."), history: [], finishedTotal: 0, model: empty,
+        partial: { _ in })
+      XCTFail("Expected an error")
+    } catch { XCTAssertEqual(error as? LocalModelError, .malformedAnswer) }
+    // The plain path has no partial note to keep.
+    do {
+      _ = try await LocalReadingContext.generate(
+        article: article("Magma rises."), history: [], finishedTotal: 0, model: model)
+      XCTFail("Expected an error")
+    } catch { XCTAssertEqual(error as? LocalModelError, .malformedAnswer) }
   }
 
   func testTopicVocabularyIsClippedToItsBudget() async throws {

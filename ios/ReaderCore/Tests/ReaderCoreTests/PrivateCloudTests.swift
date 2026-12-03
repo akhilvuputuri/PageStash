@@ -25,7 +25,7 @@ final class PrivateCloudTests: XCTestCase {
       privateCloud: remote, progress: { steps.append($0) })
     XCTAssertEqual(remote.calls.count, 1)
     XCTAssertTrue(remote.calls[0].prompt.contains("Sentence 700"), "The whole article is sent")
-    XCTAssertEqual(remote.calls[0].max, 700 + 2048, "Room for the answer and the reasoning")
+    XCTAssertEqual(remote.calls[0].max, NoteSchema.maxAnswerTokens(relations: true) + 2048, "Room for the answer and the reasoning")
     XCTAssertEqual(onDevice.calls.count, 0)
     XCTAssertEqual(outcome.context.model, "apple-private-cloud")
     XCTAssertTrue(outcome.context.isPrivateCloud)

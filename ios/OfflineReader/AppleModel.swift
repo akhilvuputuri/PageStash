@@ -201,7 +201,8 @@ struct UnavailableModel: LocalLanguageModel {
   /// order, so the summary arrives first and a sheet fills from the top; the one-line gist and the
   /// topics come last, after the model has worked through the article. Descriptions and limits
   /// are part of the prompt (the schema is included), so they stay short. References are list
-  /// numbers, resolved and checked in ReaderCore (`LocalNote.resolve`).
+  /// numbers, resolved and checked in ReaderCore (`LocalNote.resolve`). Word limits and counts
+  /// must match `NoteSchema` in ReaderCore, which sizes the answer cap from them.
   @available(iOS 26.0, macOS 26.0, *)
   @Generable
   struct GuidedNote {
@@ -227,14 +228,14 @@ struct UnavailableModel: LocalLanguageModel {
     @Guide(description: "The article's main points, at most 20 words each.", .maximumCount(5))
     var keyPoints: [String]
     @Guide(
-      description: "Finished articles this one extends, updates or depends on.", .maximumCount(4))
+      description: "Finished articles this one extends, updates or depends on.", .maximumCount(3))
     var buildsOn: [GuidedReference]
     @Guide(
-      description: "Finished articles that already covered points made here.", .maximumCount(4))
+      description: "Finished articles that already covered points made here.", .maximumCount(3))
     var alreadyCovered: [GuidedReference]
     @Guide(
       description: "Points the finished articles don't cover, at most 20 words each.",
-      .maximumCount(5))
+      .maximumCount(4))
     var newHere: [String]
     @Guide(description: "One sentence of at most 20 words on why this article is worth reading.")
     var whyRead: String
@@ -289,7 +290,8 @@ struct UnavailableModel: LocalLanguageModel {
         case .rateLimited, .concurrentRequests: return LocalModelError.busy
         case .refusal: return LocalModelError.refused
         // Guided generation produced something that doesn't fit the note's schema.
-        case .decodingFailure: return LocalModelError.emptyAnswer
+        // On iOS 26 this is also how an answer cut off at the cap is reported.
+        case .decodingFailure: return LocalModelError.malformedAnswer
         default: return LocalModelError.failed
         }
       }
@@ -320,6 +322,9 @@ struct UnavailableModel: LocalLanguageModel {
           default: return .failed
           }
         }
+        // iOS 27 reports a structured answer it can't read (for example one cut off at the
+        // answer cap) as a parsing error instead of `decodingFailure`.
+        if error is GeneratedContent.ParsingError { return .malformedAnswer }
         if error is SystemLanguageModel.Error { return .unavailable(.modelNotReady) }
         if error is LanguageModelSession.Error { return .busy }
         return nil

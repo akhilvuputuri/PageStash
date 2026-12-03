@@ -43,6 +43,35 @@ public protocol LocalLanguageModel: Sendable {
   func streamNote(_ request: NoteRequest) -> AsyncThrowingStream<NoteDraft, Error>
 }
 
+/// The limits of the note's guided-generation schema (`GuidedNote` and `GuidedRelatedNote` in
+/// `AppleModel.swift`, whose `@Guide` descriptions and counts must match these), and the answer
+/// they can need, so the answer cap always has room for a complete note.
+public enum NoteSchema {
+  public static let summaryWords = 80
+  public static let keyPoints = 5
+  public static let pointWords = 20
+  /// Per list: Builds On and Already Covered.
+  public static let references = 3
+  public static let referenceWords = 25
+  public static let newHere = 4
+  public static let whyReadWords = 20
+  public static let topics = 4
+  /// The longest complete answer in real tokens: about 1.35 tokens per English word, a few for
+  /// each list item's quotes and commas, keys and braces for each reference, about 6 per topic
+  /// and 60 for the top-level keys and punctuation. Text in other languages can cost more; a
+  /// cut-off stream keeps its last partial note (`LocalReadingContext`).
+  public static func maxAnswerTokens(relations: Bool) -> Int {
+    func words(_ count: Int) -> Int { (count * 135 + 99) / 100 }
+    var total = words(summaryWords) + keyPoints * (words(pointWords) + 3)
+      + words(whyReadWords) + topics * 6 + 60
+    if relations {
+      total += 2 * references * (words(referenceWords) + 10)
+      total += newHere * (words(pointWords) + 3)
+    }
+    return total
+  }
+}
+
 /// One call for a reading-context note: the instructions and prompt (`LocalPrompts`), whether the
 /// prompt lists finished articles (which selects the schema with Builds On, Already Covered and
 /// New Here), and the answer cap.
@@ -163,6 +192,8 @@ public enum LocalModelError: Error, Equatable, LocalizedError, Sendable {
   case offline
   /// The answer was empty or had nothing usable in it.
   case emptyAnswer
+  /// A structured answer couldn't be read: cut off at the answer cap or not matching its schema.
+  case malformedAnswer
   case failed
 
   public var errorDescription: String? {
@@ -179,6 +210,8 @@ public enum LocalModelError: Error, Equatable, LocalizedError, Sendable {
     case .limitReached: return "Today's Apple Private Cloud Compute limit is used up."
     case .offline: return "Apple's Private Cloud Compute needs an internet connection."
     case .emptyAnswer: return "Apple Intelligence didn't return a usable answer. Try again."
+    case .malformedAnswer:
+      return "Apple Intelligence's answer was cut off or incomplete. Try again."
     case .failed: return "Apple Intelligence couldn't finish. Try again."
     }
   }

@@ -1018,7 +1018,7 @@ Branch `fix/extraction-sandbox`, on `e0ae7f4` (the reviewed head of `fix/backend
 - **Change.**
   - `LocalLanguageModel` gained `respondNote`/`streamNote` (`NoteRequest` in, `NoteDraft` out). The Apple providers implement them with the `@Generable` structs `GuidedNote` and `GuidedRelatedNote` in `AppleModel.swift`, streamed through `streamResponse(to:generating:options:)` with partial snapshots. Private Cloud Compute does the same with `ContextOptions(includeSchemaInPrompt: true, reasoningLevel: .light)`. The sectioned-text prompt and parser are gone. There's no text fallback, because the framework reports guided generation for every model PageStash uses (measured below). Long articles' part notes are still plain text.
   - The chunk-then-combine plan, the private-cloud route and fallback, cancellation, one job at a time and the quiet and foreground rules are unchanged. Only the final combining call streams, and only when the caller passes a `partial` handler. `LocalAI` does, because its jobs run only in the foreground. The plain `respondNote` path is there for later background work.
-  - The budget now pays for the schema: instructions 360 → 800 estimated tokens and the answer cap 520 → 700. A tag list gets up to 120. On a 4,096-token window without token counts, an article goes in whole up to about 1,280 estimated tokens (it was about 1,740), with up to 23 history entries (it was 28).
+  - The budget now pays for the schema: instructions 360 → 800 estimated tokens and the answer cap 520 → 753 (see the review fixes below). A tag list gets up to 120. On a 4,096-token window without token counts, an article goes in whole up to 1,259 estimated tokens (it was about 1,740), with up to 22 history entries (it was 28).
   - Topics are a field on the main note, not a separate `contentTagging` call (reasons in ARCHITECTURE). The prompt lists the library's existing tags, most used first. The suggestions are lower-cased and capped at four, and an existing tag's spelling is reused when one matches. They're stored with the note as optional `topics` and `removedTopics` (device only, no server or sync change), and the gist as optional `gist`. Older notes and server notes still decode.
   - The sheet fills in as the note streams. It shows topics as chips; tapping one offers Remove, and a regenerated note keeps the removal.
   - Library search also matches topics. The filter menu gains a **Topics** submenu with counts, and the button now shows whenever there are collections or topics.
@@ -1036,6 +1036,23 @@ Branch `fix/extraction-sandbox`, on `e0ae7f4` (the reviewed head of `fix/backend
   - How the framework renders the schema in the prompt, and so its real token cost.
   - The sheet, chips, filter menu and row line on a simulator or device. No UI was driven; this needs a phone with Apple Intelligence ready.
   - Builds with Xcode 16.4 or 26.x. CI is the first check of the gating.
+
+- **CI on PR 81 (`2016fd8`): failed.** Xcode 16.4 / Swift 6.1 couldn't type-check `LibraryList.body` in time (`Views.swift:372`).
+  - **Measured locally** with Xcode 27.2 and `-warn-long-function-bodies=300 -warn-long-expression-type-checking=200`: `LibraryList.body` took 450 ms. Two pre-existing bodies I didn't touch were also over the limit: `ReaderScreen.body` 461 ms and `ShareSaveView.body` 344 ms. No single expression went over 200 ms.
+  - **Fix.** `LibraryList.body` is split into small functions: rows, list styling, search and filters, status bar and alerts. The filter menu is now its own view (`LibraryFilterMenu`) with explicit closure types. `visibleItems` uses early returns. `ArticleRow` gets a `rowLine` property. The sheet's list content is split into `content`, `note`, `generateSection` and `topicsSection`. Behaviour is unchanged.
+- **Independent review of `2016fd8` (Opus 5.5): REQUEST CHANGES.** Fixed in the follow-up commit:
+  - **B1, blocking.** The answer cap (700) was smaller than the longest note the schema allowed (about 830–900), so a full note could be cut off mid-answer and lost. The cap is now derived from the schema (`NoteSchema.maxAnswerTokens`: 753 with relations). Relations are capped at 3 per list and New Here at 4 so the plan still fits; the totals are 3,841 of 4,096. Because the schema's real token cost is unknown, a streamed note that fails as cut off or malformed keeps its last partial snapshot when that has a summary. `decodingFailure` (iOS 26) and `GeneratedContent.ParsingError` (iOS 27) both map to the new `malformedAnswer`. Tests cover a fake stream that yields a partial note and then fails, and the cap against the schema and window.
+  - **N1.** Quiet jobs no longer stream, so the app also uses the plain `respondNote` path.
+  - **N2.** A saved note or a removed topic updates one entry in `AppState.notes` instead of rereading every note.
+  - **N3.** Server notes, from refresh and from generation, update their entry too.
+  - **N4.** ARCHITECTURE now gives the error mapping for both systems.
+  - The `ParsingError` mapping is type-checked only. It can't be unit-tested without the framework.
+- **Follow-up checks (tested, Xcode 27.2).**
+  - `swift test`: 120 passed.
+  - Unsigned device and simulator builds: succeeded.
+  - Headless simulator `xcodebuild test`: 35 passed, 0 failed.
+  - `ci_post_clone.sh`: passed.
+  - Rebuilt with both type-check thresholds at 100 ms: nothing in a file this PR touches is flagged. The pre-existing `ReaderScreen.body` (138 ms) and `ShareSaveView.body` (150 ms) remain. Whether Xcode 16.4 now compiles is for CI to show.
 
 ## Not yet tested
 

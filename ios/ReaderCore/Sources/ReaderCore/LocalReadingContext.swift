@@ -184,10 +184,10 @@ public enum LocalNote {
   {
     var note = Resolved()
     note.summary = clip(draft.summary ?? "", 1200)
-    note.keyPoints = points(draft.keyPoints ?? [])
+    note.keyPoints = points(draft.keyPoints ?? [], limit: NoteSchema.keyPoints)
     note.buildsOn = references(draft.buildsOn ?? [], history)
     note.covered = references(draft.alreadyCovered ?? [], history)
-    note.newIdeas = history.isEmpty ? [] : points(draft.newHere ?? [])
+    note.newIdeas = history.isEmpty ? [] : points(draft.newHere ?? [], limit: NoteSchema.newHere)
     let gist = clip(draft.whyRead ?? "", 240)
     note.gist = isNone(gist) ? nil : gist
     note.topics = LibraryTopics.reconcile(draft.topics ?? [], vocabulary: vocabulary)
@@ -198,11 +198,11 @@ public enum LocalNote {
     let lower = text.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " .()"))
     return lower.isEmpty || ["none", "n/a", "nothing", "no matches"].contains(lower)
   }
-  static func points(_ items: [String]) -> [String] {
+  static func points(_ items: [String], limit: Int) -> [String] {
     var seen = Set<String>()
     return items.map { clip($0, 240) }.filter {
       !isNone($0) && seen.insert($0.lowercased()).inserted
-    }.prefix(5).map { $0 }
+    }.prefix(limit).map { $0 }
   }
   /// Notes about real items only: unknown, repeated or missing references are dropped, never
   /// trusted.
@@ -220,7 +220,7 @@ public enum LocalNote {
           of: "^\\s*\\[?[Rr]\\d{1,3}\\]?[\\s\\[\\]():|–—-]*", with: "", options: .regularExpression), 300)
       guard !isNone(text), used.insert(entry.id).inserted else { continue }
       notes.append(.init(itemId: entry.id, title: entry.title, note: text))
-      if notes.count == 4 { break }
+      if notes.count == NoteSchema.references { break }
     }
     return notes
   }
@@ -276,9 +276,8 @@ public enum LocalReadingContext {
       let window = Double(contextTokens - reservedTokens) * scale
       func estimated(_ real: Double) -> Int { max(0, Int(real / ratio)) }
       partAnswerTokens = 160
-      // The structured note: summary, points, relations, the one-line gist and topics, plus the
-      // schema's keys and punctuation, which guided generation writes too.
-      answerTokens = 700
+      // Room for the longest note the schema allows, keys and punctuation included.
+      answerTokens = NoteSchema.maxAnswerTokens(relations: true)
       // A part: the window less its short instructions and answer, with a 10% margin.
       partTokens = max(200, estimated((window - 200 - Double(partAnswerTokens)) * 0.9))
       // Reduce: the window less instructions, the answer and a 10% margin.
@@ -447,9 +446,17 @@ public enum LocalReadingContext {
     }
     var draft: NoteDraft?
     if let partial {
-      for try await snapshot in model.streamNote(request) {
-        draft = snapshot
-        partial(context(snapshot))
+      do {
+        for try await snapshot in model.streamNote(request) {
+          draft = snapshot
+          partial(context(snapshot))
+        }
+      } catch LocalModelError.malformedAnswer {
+        // Cut off at the answer cap (or not matching the schema) after the note was mostly
+        // written: keep what arrived when it has a summary, rather than losing the whole note.
+        guard let last = draft, !context(last).summary.isEmpty else {
+          throw LocalModelError.malformedAnswer
+        }
       }
     } else {
       draft = try await model.respondNote(request)

@@ -38,52 +38,7 @@ struct ReadingContextSheet: View {
 
   var body: some View {
     NavigationStack {
-      List {
-        if let partial {
-          result(partial, writing: true)
-        } else if let context {
-          result(context)
-        } else if loading {
-          Section {
-            ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
-          }
-        } else if job == nil {
-          Section {
-            Text(emptyMessage)
-          } footer: {
-            Text(privacy).foregroundStyle(tokens.secondaryInk.color)
-          }.readerRowBackground()
-        }
-        if let job { progress(job) }
-        if let failure {
-          Section {
-            Label(failure, systemImage: "exclamationmark.triangle")
-              .foregroundStyle(tokens.warning.color)
-          }.readerRowBackground()
-        }
-        if !loading, job == nil, onDevice || state.readingContextEnabled {
-          Section {
-            Button {
-              Task { await generate() }
-            } label: {
-              HStack {
-                Text(
-                  context == nil ? (failure == nil ? "Generate Now" : "Try Again") : "Regenerate")
-                Spacer()
-                if generating { ProgressView() }
-              }
-              .frame(minHeight: 44)
-            }
-            .disabled(busy)
-          } footer: {
-            if generating {
-              Text("Comparing with your finished articles…")
-                .foregroundStyle(tokens.secondaryInk.color)
-            }
-          }.readerRowBackground()
-        }
-        if onDevice, readable { ask }
-      }
+      List { content }
       .readerFormBackground()
       .navigationTitle("Reading Context")
       .navigationBarTitleDisplayMode(.inline)
@@ -120,6 +75,60 @@ struct ReadingContextSheet: View {
       }
       loading = false
     }
+  }
+
+  @ViewBuilder private var content: some View {
+    note
+    if let job { progress(job) }
+    if let failure {
+      Section {
+        Label(failure, systemImage: "exclamationmark.triangle")
+          .foregroundStyle(tokens.warning.color)
+      }.readerRowBackground()
+    }
+    if !loading, job == nil, onDevice || state.readingContextEnabled { generateSection }
+    if onDevice, readable { ask }
+  }
+
+  /// The note (or the note so far while it's written), else loading or the empty state.
+  @ViewBuilder private var note: some View {
+    if let partial {
+      result(partial, writing: true)
+    } else if let context {
+      result(context)
+    } else if loading {
+      Section {
+        ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
+      }
+    } else if job == nil {
+      Section {
+        Text(emptyMessage)
+      } footer: {
+        Text(privacy).foregroundStyle(tokens.secondaryInk.color)
+      }.readerRowBackground()
+    }
+  }
+
+  private var generateSection: some View {
+    Section {
+      Button {
+        Task { await generate() }
+      } label: {
+        HStack {
+          Text(
+            context == nil ? (failure == nil ? "Generate Now" : "Try Again") : "Regenerate")
+          Spacer()
+          if generating { ProgressView() }
+        }
+        .frame(minHeight: 44)
+      }
+      .disabled(busy)
+    } footer: {
+      if generating {
+        Text("Comparing with your finished articles…")
+          .foregroundStyle(tokens.secondaryInk.color)
+      }
+    }.readerRowBackground()
   }
 
   private var emptyMessage: String {
@@ -195,22 +204,7 @@ struct ReadingContextSheet: View {
     } footer: {
       if !writing { Text(footer(context)).foregroundStyle(tokens.secondaryInk.color) }
     }.readerRowBackground()
-    if let topics = context.topics, !topics.isEmpty {
-      Section {
-        TopicChips(topics: topics, removable: !writing) { topic in
-          ai.removeTopic(topic, from: current)
-          if let saved = state.localReadingContext(current) { self.context = saved }
-        }
-      } header: {
-        Text("Topics")
-      } footer: {
-        if !writing {
-          Text(
-            "Suggested by Apple Intelligence. Tap a topic to remove it from this article. Find articles by topic with the Library's filter or search."
-          ).foregroundStyle(tokens.secondaryInk.color)
-        }
-      }.readerRowBackground()
-    }
+    topicsSection(context, writing: writing)
     if let points = context.keyPoints, !points.isEmpty {
       Section("Key Points") {
         ForEach(Array(points.enumerated()), id: \.offset) { _, point in
@@ -227,6 +221,27 @@ struct ReadingContextSheet: View {
         }
       }.readerRowBackground()
     }
+  }
+
+  @ViewBuilder private func topicsSection(_ context: ReadingContext, writing: Bool) -> some View {
+    if let topics = context.topics, !topics.isEmpty {
+      Section {
+        TopicChips(topics: topics, removable: !writing) { (topic: String) in removeTopic(topic) }
+      } header: {
+        Text("Topics")
+      } footer: {
+        if !writing {
+          Text(
+            "Suggested by Apple Intelligence. Tap a topic to remove it from this article. Find articles by topic with the Library's filter or search."
+          ).foregroundStyle(tokens.secondaryInk.color)
+        }
+      }.readerRowBackground()
+    }
+  }
+
+  private func removeTopic(_ topic: String) {
+    ai.removeTopic(topic, from: current)
+    if let saved = state.localReadingContext(current) { context = saved }
   }
 
   @ViewBuilder private func notes(_ title: String, _ notes: [ReadingContext.Note]) -> some View {

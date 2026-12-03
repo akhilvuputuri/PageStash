@@ -52,6 +52,12 @@ import SwiftUI
   func reloadNotes() {
     notes = LibraryTopics.current((try? store?.noteDigests()) ?? [:], items: items)
   }
+  /// Refreshes one article's entry after its note is saved, without rereading every note.
+  func updateNote(_ context: ReadingContext) {
+    guard items.contains(where: { $0.id == context.itemId && $0.contentVersion == context.contentVersion })
+    else { return }
+    notes[context.itemId] = NoteDigest(context)
+  }
   @Published var sharingMessage: String?
   private var shareStore: SharedSaveStore?
   @Published var lastSync: String =
@@ -339,7 +345,8 @@ import SwiftUI
     guard let api, let context = try? await api.readingContext(item.id),
       context.contentVersion == item.contentVersion
     else { return nil }
-    guard (try? store?.saveServerReadingContext(context)) != nil else { return nil }
+    guard let stored = try? store?.saveServerReadingContext(context) else { return nil }
+    updateNote(stored)
     return localReadingContext(item)
   }
   /// Writes a note: on this device when Apple's model is available (any account, no network),
@@ -353,6 +360,7 @@ import SwiftUI
     guard let api else { throw APIError(message: "Sign in to generate reading context.") }
     let context = try await api.generateReadingContext(item.id, regenerate: regenerate)
     try? store?.saveReadingContext(context)
+    updateNote(context)
     return context
   }
   /// Saves a link from the Save sheet. It returns once the server has accepted the link; the
