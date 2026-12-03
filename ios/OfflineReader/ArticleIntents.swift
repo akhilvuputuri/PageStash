@@ -282,6 +282,7 @@ struct MarkDoneReadingIntent: AppIntent {
     var types: [any AppIntent.Type] = [
       OpenArticleIntent.self, WhatToReadNextIntent.self, GetReadingContextIntent.self,
       MarkDoneReadingIntent.self, ContinueReadingIntent.self, SaveLinkIntent.self,
+      ListenToArticleIntent.self,
       AskLibraryIntent.self,
     ]
     #if compiler(>=6.4)

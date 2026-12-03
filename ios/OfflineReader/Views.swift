@@ -112,6 +112,7 @@ struct LibraryView: View {
         archived: false, showImports: $showImports, showSettings: $showSettings,
         transition: transition
       )
+        .nowListeningBar()
         .toolbar {
           ToolbarItem(placement: .topBarLeading) {
             Button {
@@ -1088,6 +1089,113 @@ struct ReaderScreen: View {
       dismiss()
     }
   }
+  /// The reader's bars: Close and options at the top, display, Listen, progress and Done Reading
+  /// at the bottom. Kept out of `body` so it type-checks quickly.
+  @ToolbarContentBuilder private func readerToolbar(_ item: ReadingItem, offline: OfflineState)
+    -> some ToolbarContent
+  {
+    ToolbarItem(placement: .topBarLeading) {
+      CloseButton { dismiss() }
+    }
+    // Less frequent actions; the primary ones sit in the bottom bar near the thumb.
+    ToolbarItem(placement: .topBarTrailing) {
+      Menu {
+        Button {
+          showCollection = true
+        } label: {
+          Label("Add to Collection", systemImage: "folder.badge.plus")
+        }
+        if state.showsReadingContext(item) {
+          Button {
+            showContext = true
+          } label: {
+            Label("Reading Context", systemImage: "sparkles")
+          }
+        }
+        if item.status == "bookmark" {
+          Button {
+            Task { await state.retryImport(item) }
+          } label: {
+            Label("Retry Extraction", systemImage: "arrow.clockwise")
+          }
+        } else if item.status == "ready", offline != .ready {
+          Button {
+            Task { await state.download(item) }
+          } label: {
+            Label(
+              offline == .notDownloaded ? "Download Now" : "Retry Download",
+              systemImage: "arrow.down.circle")
+          }
+        }
+        if Downloads.shared.isStorageFull(itemID: item.id) {
+          Button {
+            showSettings = true
+          } label: {
+            Label("Manage Storage", systemImage: "externaldrive")
+          }
+        }
+        if let link = item.webURL {
+          Section { SourceLinkActions(url: link) }
+        }
+        if isReadable(item) || offline == .downloading {
+          Button(role: .destructive) {
+            state.removeDownload(item)
+          } label: {
+            Label("Remove Download", systemImage: "arrow.down.circle.dotted")
+          }
+        }
+      } label: {
+        Image(systemName: "ellipsis")
+      }.accessibilityLabel("Reading options")
+    }
+    ToolbarItem(placement: .bottomBar) {
+      Button {
+        showDisplay = true
+      } label: {
+        Image(systemName: "textformat.size")
+      }.accessibilityLabel("Text and theme")
+    }
+    if isReadable(item) {
+      ToolbarItem(placement: .bottomBar) {
+        ListenButton(item: item, scrollState: scrollState, progress: readingProgress)
+      }
+    }
+    ToolbarItem(placement: .bottomBar) { Spacer() }
+    if isReadable(item) {
+      // Status, not a control, so it doesn't get a glass button background on iOS 26.
+      #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+          ToolbarItem(placement: .bottomBar) {
+            ReaderProgressStatus(progress: readingProgress, words: state.wordCounts[item.id])
+          }.sharedBackgroundVisibility(.hidden)
+        } else {
+          ToolbarItem(placement: .bottomBar) {
+            ReaderProgressStatus(progress: readingProgress, words: state.wordCounts[item.id])
+          }
+        }
+      #else
+        ToolbarItem(placement: .bottomBar) {
+          ReaderProgressStatus(progress: readingProgress, words: state.wordCounts[item.id])
+        }
+      #endif
+      ToolbarItem(placement: .bottomBar) { Spacer() }
+    }
+    ToolbarItem(placement: .bottomBar) {
+      if canFinish(item) {
+        Button("Done Reading") { finish(item) }.fontWeight(.semibold)
+      } else {
+        Button(item.archived ? "Move to Library" : "Archive") {
+          state.edit(item, ItemPatch(archived: !item.archived))
+          UINotificationFeedbackGenerator().notificationOccurred(.success)
+          dismiss()
+        }.fontWeight(.semibold)
+      }
+    }
+  }
+  private func dismissLinkNotice() {
+    linkNoticeDismissal?.cancel()
+    withAnimation(reduceMotion ? nil : .default) { linkNotice = nil }
+  }
   var body: some View {
     Group {
       if let item {
@@ -1147,25 +1255,9 @@ struct ReaderScreen: View {
               }
             }
             .overlay(alignment: .bottom) {
-              if let linkNotice {
-                Button {
-                  linkNoticeDismissal?.cancel()
-                  withAnimation(reduceMotion ? nil : .default) { self.linkNotice = nil }
-                } label: {
-                  Label(
-                    linkNotice.message,
-                    systemImage: linkNotice == Self.savingNotice
-                      ? "arrow.up.circle"
-                      : linkNotice.saved ? "checkmark.circle" : "exclamationmark.triangle")
-                }
-                .font(.subheadline)
-                .foregroundStyle(linkNotice.saved ? tokens.ink.color : tokens.warning.color)
-                .padding(.horizontal, 16).padding(.vertical, 10)
-                .background(.thickMaterial, in: .capsule)
-                .padding()
-                .accessibilityHint("Dismisses this message")
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-              }
+              ReaderBottomOverlay(
+                itemID: item.id, barsHidden: scrollState.barsHidden, notice: linkNotice,
+                saving: linkNotice == Self.savingNotice, dismiss: dismissLinkNotice)
             }
 
           } else {
@@ -1207,100 +1299,8 @@ struct ReaderScreen: View {
               }.padding()
             }
           }
-        }.toolbar {
-          ToolbarItem(placement: .topBarLeading) {
-            CloseButton { dismiss() }
-          }
-          // Less frequent actions; the primary ones sit in the bottom bar near the thumb.
-          ToolbarItem(placement: .topBarTrailing) {
-            Menu {
-              Button {
-                showCollection = true
-              } label: {
-                Label("Add to Collection", systemImage: "folder.badge.plus")
-              }
-              if state.showsReadingContext(item) {
-                Button {
-                  showContext = true
-                } label: {
-                  Label("Reading Context", systemImage: "sparkles")
-                }
-              }
-              if item.status == "bookmark" {
-                Button {
-                  Task { await state.retryImport(item) }
-                } label: {
-                  Label("Retry Extraction", systemImage: "arrow.clockwise")
-                }
-              } else if item.status == "ready", offline != .ready {
-                Button {
-                  Task { await state.download(item) }
-                } label: {
-                  Label(
-                    offline == .notDownloaded ? "Download Now" : "Retry Download",
-                    systemImage: "arrow.down.circle")
-                }
-              }
-              if Downloads.shared.isStorageFull(itemID: item.id) {
-                Button {
-                  showSettings = true
-                } label: {
-                  Label("Manage Storage", systemImage: "externaldrive")
-                }
-              }
-              if let link = item.webURL {
-                Section { SourceLinkActions(url: link) }
-              }
-              if isReadable(item) || offline == .downloading {
-                Button(role: .destructive) {
-                  state.removeDownload(item)
-                } label: {
-                  Label("Remove Download", systemImage: "arrow.down.circle.dotted")
-                }
-              }
-            } label: {
-              Image(systemName: "ellipsis")
-            }.accessibilityLabel("Reading options")
-          }
-          ToolbarItem(placement: .bottomBar) {
-            Button {
-              showDisplay = true
-            } label: {
-              Image(systemName: "textformat.size")
-            }.accessibilityLabel("Text and theme")
-          }
-          ToolbarItem(placement: .bottomBar) { Spacer() }
-          if isReadable(item) {
-            // Status, not a control, so it doesn't get a glass button background on iOS 26.
-            #if compiler(>=6.2)
-              if #available(iOS 26.0, *) {
-                ToolbarItem(placement: .bottomBar) {
-                  ReaderProgressStatus(progress: readingProgress, words: state.wordCounts[item.id])
-                }.sharedBackgroundVisibility(.hidden)
-              } else {
-                ToolbarItem(placement: .bottomBar) {
-                  ReaderProgressStatus(progress: readingProgress, words: state.wordCounts[item.id])
-                }
-              }
-            #else
-              ToolbarItem(placement: .bottomBar) {
-                ReaderProgressStatus(progress: readingProgress, words: state.wordCounts[item.id])
-              }
-            #endif
-            ToolbarItem(placement: .bottomBar) { Spacer() }
-          }
-          ToolbarItem(placement: .bottomBar) {
-            if canFinish(item) {
-              Button("Done Reading") { finish(item) }.fontWeight(.semibold)
-            } else {
-              Button(item.archived ? "Move to Library" : "Archive") {
-                state.edit(item, ItemPatch(archived: !item.archived))
-                UINotificationFeedbackGenerator().notificationOccurred(.success)
-                dismiss()
-              }.fontWeight(.semibold)
-            }
-          }
-        }.sheet(isPresented: $showDisplay) {
+        }.toolbar { readerToolbar(item, offline: offline) }
+        .sheet(isPresented: $showDisplay) {
           ReaderDisplaySheet(fontSize: $fontSize)
         }.sheet(isPresented: $showContext) {
           ReadingContextSheet(item: item)
@@ -1366,6 +1366,36 @@ struct ReaderProgressStatus: View {
     .accessibilityElement(children: .ignore)
     .accessibilityLabel("Reading progress")
     .accessibilityValue([("\(percent) percent"), timeLeft].compactMap { $0 }.joined(separator: ", "))
+  }
+}
+/// Above the reader's bottom bar: the listening controls (with the bars) and a held link's save
+/// result, which a tap dismisses.
+struct ReaderBottomOverlay: View {
+  let itemID: String
+  let barsHidden: Bool
+  let notice: LinkSaveResult?
+  let saving: Bool
+  let dismiss: () -> Void
+  @Environment(\.themeTokens) private var tokens
+  var body: some View {
+    VStack(spacing: 8) {
+      if !barsHidden { ListeningControls(itemID: itemID) }
+      if let notice {
+        Button(action: dismiss) {
+          Label(
+            notice.message,
+            systemImage: saving
+              ? "arrow.up.circle" : notice.saved ? "checkmark.circle" : "exclamationmark.triangle")
+        }
+        .font(.subheadline)
+        .foregroundStyle(notice.saved ? tokens.ink.color : tokens.warning.color)
+        .padding(.horizontal, 16).padding(.vertical, 10)
+        .background(.thickMaterial, in: .capsule)
+        .padding()
+        .accessibilityHint("Dismisses this message")
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+      }
+    }
   }
 }
 /// Text size and theme for reading, kept on the reading screen. Changes apply live.
