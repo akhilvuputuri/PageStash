@@ -179,13 +179,16 @@ public enum ListeningFollow {
   /// Seconds after the reader's own scrolling during which listening doesn't move the page.
   public static let pauseAfterUserScroll = 4.0
   /// Only an article being read aloud now, on its own page, is highlighted; a stopped or finished
-  /// listen, or another article's, clears the page. Scrolling waits while the reader scrolls.
+  /// listen, or another article's, clears the page. Scrolling waits while the reader scrolls, and
+  /// a paused listen only highlights: the reader may have read on, and reopening the article must
+  /// not pull it back to the paused sentence (and save that position).
   public static func action(
-    page: String, listening: String?, cue: String?, userScrolling: Bool,
+    page: String, listening: String?, cue: String?, playing: Bool, userScrolling: Bool,
     secondsSinceUserScroll: Double
   ) -> Action {
     guard let listening, listening == page, cue == page else { return .clear }
-    return .show(follow: !userScrolling && secondsSinceUserScroll > pauseAfterUserScroll)
+    return .show(
+      follow: playing && !userScrolling && secondsSinceUserScroll > pauseAfterUserScroll)
   }
 }
 

@@ -39,6 +39,34 @@ import XCTest
     XCTAssertEqual(entity.details, "Agent brief")
   }
 
+  func testEntityCarriesShortcutsFilterProperties() {
+    let item = ReadingItem(
+      id: "4f1c-item", title: "Synthetic title", sourceUrl: "https://example.com/a",
+      capturedAt: "2026-12-03T10:00:00.250Z", progress: 0.426, collections: ["AI", "Later"],
+      assets: [])
+    let entity = ArticleEntity(item, words: 230 * 7, topics: ["language models"])
+    XCTAssertEqual(entity.readingMinutes, 7)
+    XCTAssertEqual(entity.percentRead, 43)
+    XCTAssertFalse(entity.isArchived)
+    XCTAssertFalse(entity.isFinished)
+    XCTAssertEqual(entity.collections, ["AI", "Later"])
+    XCTAssertEqual(entity.topics, ["language models"])
+    XCTAssertEqual(
+      entity.dateSaved?.timeIntervalSince1970 ?? 0, 1_796_292_000.25, accuracy: 0.001)
+    // Not downloaded: no reading time, so a time filter leaves it out.
+    XCTAssertNil(ArticleEntity(item, words: nil, topics: []).readingMinutes)
+  }
+
+  func testExportOfAnArticleNotOnThisIPhoneUsesTheEntity() {
+    let item = ReadingItem(
+      id: "not-in-library", title: "Synthetic title", sourceUrl: "https://example.com/a",
+      author: "A. Writer", assets: [])
+    let entity = ArticleEntity(item, words: nil, topics: [])
+    XCTAssertEqual(
+      ArticleLibrary.exportText(entity),
+      "Synthetic title\nexample.com · A. Writer\nhttps://example.com/a")
+  }
+
   func testOpenArticleActivityNamesTheEntityAndStaysOnDevice() {
     let activity = NSUserActivity(activityType: ArticleActivity.type)
     ArticleActivity.describe(activity, id: "4f1c-item", title: "Synthetic title")
