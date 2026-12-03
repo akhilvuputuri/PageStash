@@ -195,6 +195,17 @@ struct UnavailableModel: LocalLanguageModel {
         continuation.onTermination = { _ in task.cancel() }
       }
     }
+    /// "Ask Your Library" for Siri and Shortcuts: one plain guided request, no streaming.
+    func respondCitedAnswer(_ request: CitedAnswerRequest) async throws -> CitedAnswerDraft {
+      let session = LanguageModelSession(model: model, instructions: request.instructions)
+      do {
+        let answer = try await session.respond(
+          to: request.prompt, generating: GuidedCitedAnswer.self,
+          options: options(request.maxResponseTokens)
+        ).content
+        return CitedAnswerDraft(answer: answer.answer, sources: answer.sources)
+      } catch { throw AppleModelErrors.map(error) }
+    }
     /// "Ask Your Library" (3 December 2026): the answer and its source numbers by guided generation.
     func streamCitedAnswer(_ request: CitedAnswerRequest)
       -> AsyncThrowingStream<CitedAnswerDraft, Error>

@@ -25,7 +25,11 @@ struct AskLibraryIntent: AppIntent {
     guard ai.isAvailable else { throw AskLibraryIntentError.failed(ai.availability.message) }
     var final: LibraryQuestion.Answer?
     do {
-      for try await answer in ai.askLibrary(question, history: []) { final = answer }
+      // One plain request: the intent uses only the finished answer and may run in the
+      // background, where Apple advises against streaming.
+      for try await answer in ai.askLibrary(question, history: [], streaming: false) {
+        final = answer
+      }
     } catch {
       throw AskLibraryIntentError.failed(error.localizedDescription)
     }

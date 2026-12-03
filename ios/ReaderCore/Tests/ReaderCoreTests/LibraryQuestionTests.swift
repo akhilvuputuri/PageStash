@@ -19,11 +19,25 @@ final class LibraryQuestionTests: XCTestCase {
       return _requests
     }
     let reply: (CitedAnswerRequest) throws -> CitedAnswerDraft
+    /// Thrown after the answer text streamed, before the source list: a cut-off answer.
+    var failAfterAnswer: LocalModelError?
+    private var _plainRequests = 0
+    var plainRequests: Int {
+      lock.lock()
+      defer { lock.unlock() }
+      return _plainRequests
+    }
     init(
       contextTokens: Int = 4096, reply: @escaping (CitedAnswerRequest) throws -> CitedAnswerDraft
     ) {
       self.contextTokens = contextTokens
       self.reply = reply
+    }
+    func respondCitedAnswer(_ request: CitedAnswerRequest) async throws -> CitedAnswerDraft {
+      lock.lock()
+      _plainRequests += 1
+      lock.unlock()
+      return try reply(request)
     }
     func respond(instructions: String, prompt: String, maxResponseTokens: Int) async throws
       -> String
@@ -51,6 +65,7 @@ final class LibraryQuestionTests: XCTestCase {
           let draft = try self.reply(request)
           // Like guided generation: the answer streams first, the source list arrives last.
           continuation.yield(CitedAnswerDraft(answer: draft.answer))
+          if let failure = self.failAfterAnswer { throw failure }
           continuation.yield(draft)
           continuation.finish()
         } catch { continuation.finish(throwing: error) }
@@ -90,11 +105,25 @@ final class LibraryQuestionTests: XCTestCase {
     XCTAssertEqual(ids, ["a", "b", "c", "d"])
   }
 
-  func testCandidatesAreCappedAndEmptyWithoutAnyMatch() {
+  func testAnswerableSkipsArticlesWithoutTextOrGistAndStopsAtFour() {
+    // Title-only matches (not downloaded, no note) come first in the ranking but can't answer.
+    let ranked = ["t1", "t2", "a", "g", "b", "c", "d", "e"]
+    var loaded: [String] = []
+    let kept = LibraryQuestion.answerable(ranked) { id in
+      loaded.append(id)
+      if id.hasPrefix("t") { return self.article(id, id, text: nil) }
+      if id == "g" { return self.article(id, id, text: nil, gist: "A gist.") }
+      return self.article(id, id, text: "Text of \(id).")
+    }
+    XCTAssertEqual(kept.map(\.id), ["a", "g", "b", "c"])
+    XCTAssertEqual(loaded, ["t1", "t2", "a", "g", "b", "c"])
+  }
+
+  func testCandidatesAreAllMatchesAndEmptyWithoutAnyMatch() {
     let eligible = (0..<10).map { "a\($0)" }
     XCTAssertEqual(
-      LibraryQuestion.candidates(question: "x", searchHits: eligible, notes: [:], eligible: eligible)
-        .count, LibraryQuestion.maxArticles)
+      LibraryQuestion.candidates(question: "x", searchHits: eligible, notes: [:], eligible: eligible),
+      eligible)
     XCTAssertTrue(
       LibraryQuestion.candidates(question: "rockets", searchHits: [], notes: [:], eligible: eligible)
         .isEmpty)
@@ -122,7 +151,8 @@ final class LibraryQuestionTests: XCTestCase {
   }
 
   func testMergePutsPreferredFirstWithoutRepeats() {
-    XCTAssertEqual(LibraryQuestion.merge(["s1", "a"], ["a", "b", "c", "d"]), ["s1", "a", "b", "c"])
+    XCTAssertEqual(
+      LibraryQuestion.merge(["s1", "a"], ["a", "b", "c", "d"]), ["s1", "a", "b", "c", "d"])
   }
 
   // MARK: Passages
@@ -160,10 +190,10 @@ final class LibraryQuestionTests: XCTestCase {
 
   func testBudgetArithmeticForTheOnDeviceWindow() {
     let model = CitedModel { _ in CitedAnswerDraft() }
-    // (4096 - 300 answer - 450 overhead) * 0.6 = 2007; then * 0.35 = 1171.
-    XCTAssertEqual(LibraryQuestion.passageBudget(model, historyTokens: 0, fraction: 0.6), 2007)
-    XCTAssertEqual(LibraryQuestion.passageBudget(model, historyTokens: 0, fraction: 0.35), 1171)
-    XCTAssertEqual(LibraryQuestion.passageBudget(model, historyTokens: 450, fraction: 0.6), 1737)
+    // (4096 - 500 answer - 450 overhead) * 0.6 = 1887; then * 0.35 = 1101.
+    XCTAssertEqual(LibraryQuestion.passageBudget(model, historyTokens: 0, fraction: 0.6), 1887)
+    XCTAssertEqual(LibraryQuestion.passageBudget(model, historyTokens: 0, fraction: 0.35), 1101)
+    XCTAssertEqual(LibraryQuestion.passageBudget(model, historyTokens: 450, fraction: 0.6), 1617)
   }
 
   func testRecentTurnsKeepTheNewestWithinBudget() {
@@ -228,7 +258,7 @@ final class LibraryQuestionTests: XCTestCase {
       XCTAssertTrue(request.prompt.contains("[2] Home energy costs (example.org)"))
       XCTAssertTrue(request.prompt.hasSuffix("QUESTION: How much does a heat pump cost to run?"))
       XCTAssertEqual(request.instructions, LibraryQuestion.instructions)
-      XCTAssertEqual(request.maxResponseTokens, 300)
+      XCTAssertEqual(request.maxResponseTokens, 500)
       return CitedAnswerDraft(answer: "Less than gas.", sources: [2])
     }
     let all = try await collect(
@@ -276,6 +306,45 @@ final class LibraryQuestionTests: XCTestCase {
     guard model.requests.count == 2 else { return }
     XCTAssertGreaterThan(model.requests[0].prompt.count, model.requests[1].prompt.count)
     XCTAssertEqual(all.last?.citations.count, 1)
+  }
+
+  func testCutOffAnswerKeepsWhatStreamedAsUncited() async throws {
+    let model = CitedModel { _ in CitedAnswerDraft(answer: "Heat pumps move heat", sources: [1]) }
+    model.failAfterAnswer = .malformedAnswer
+    let all = try await collect(
+      LibraryQuestion.answer(
+        "Pumps?", history: [], articles: [article("a", "A", text: "Pumps.")], model: model))
+    let last = try XCTUnwrap(all.last)
+    XCTAssertTrue(last.complete)
+    XCTAssertEqual(last.text, "Heat pumps move heat")
+    XCTAssertTrue(last.citations.isEmpty)
+    XCTAssertTrue(last.isUncited)
+  }
+
+  func testMalformedAnswerWithoutTextIsStillAnError() async {
+    let model = CitedModel { _ in CitedAnswerDraft(answer: "", sources: nil) }
+    model.failAfterAnswer = .malformedAnswer
+    do {
+      _ = try await collect(
+        LibraryQuestion.answer(
+          "Pumps?", history: [], articles: [article("a", "A", text: "Pumps.")], model: model))
+      XCTFail("Expected malformedAnswer")
+    } catch {
+      XCTAssertEqual(error as? LocalModelError, .malformedAnswer)
+    }
+  }
+
+  func testNonStreamingMakesOnePlainRequestAndYieldsOnce() async throws {
+    let model = CitedModel { _ in CitedAnswerDraft(answer: "Less than gas.", sources: [1]) }
+    let all = try await collect(
+      LibraryQuestion.answer(
+        "Pumps?", history: [], articles: [article("a", "A", text: "Pumps.")], model: model,
+        streaming: false))
+    XCTAssertEqual(all.count, 1)
+    XCTAssertEqual(all.first?.complete, true)
+    XCTAssertEqual(all.first?.citations.map(\.articleID), ["a"])
+    XCTAssertEqual(model.plainRequests, 1)
+    XCTAssertTrue(model.requests.isEmpty)
   }
 
   func testNothingToAnswerFromNeverCallsTheModel() async {

@@ -1112,6 +1112,21 @@ Branch `fix/extraction-sandbox`, on `e0ae7f4` (the reviewed head of `fix/backend
   - Ask PageStash from Siri with the app in the background (it streams; Apple advises against streaming in the background).
   - The sheet and snippet on a simulator or device (no UI was driven), and builds with Xcode 16.4 or 26.x (CI is the first check of the gating).
   - Opening a citation at its passage is not implemented: the reader opens the article at its own position.
+- **CI on PR 86 (`2fb3054`, `b61374a` plus a merge of `origin/main`): passed**, including the Xcode 16.4 / Swift 6.1 compile.
+- **Independent review of `2fb3054` (Opus 5.5): REQUEST CHANGES.** Fixed in the follow-up commit:
+  - **B1, blocking.** A cut-off answer was thrown away: `malformedAnswer` (the cap reached, `decodingFailure` on iOS 26, `ParsingError` on iOS 27) replaced the streamed text with a failure. Cause: the 300-token cap fit 120 English words but not a non-English answer, and the source list, written last, is what a cut removes. The cap is now 500, from the schema's maximum (about 162 tokens for 120 English words, up to three times that in other languages, plus about 14 for the source list and keys). The passage budget becomes (4096 − 500 − 450) × 0.6 = 1,887 estimated tokens (1,101 on the retry, 1,617 with full history); the reviewer measured about 2,250 of 4,096 in use before, so the window still has room. An answer that still ends in `malformedAnswer` after text arrived is finished as it stands (uncited if its sources were cut), as `LocalReadingContext` keeps a partial note.
+  - **N1.** `candidates` ranks every match and `answerable` keeps the first four with text or a gist, so title-only matches of articles not on the iPhone no longer crowd out answerable ones.
+  - **N2.** The 200 ms drain is replaced: after the search session, the app counts this tool's calls in `session.transcript` and waits until that many query tokens have reported `.complete` (none: at once). A 5-second limit remains only as a backstop.
+  - **N3.** The tool session has no answer cap (it could cut off the tool call) and sets `toolCallingMode = .required`. Each run logs (`os.Logger`, category `AskLibrary`, counts only) whether it errored, found nothing or found articles. Results already returned are used even if the model's reply fails.
+  - **N4.** A follow-up's Spotlight search gets the question plus the previous question.
+  - **N5.** Ask PageStash uses one non-streaming request (`respondCitedAnswer`, `respond(to:generating:)`) and yields once.
+  - **N6.** Retrieval and `isWeak` run off the main actor together. ARCHITECTURE no longer claims the model runs one request at a time: `hold` pauses quiet note jobs only.
+- **Follow-up checks (tested, Xcode 27.2).**
+  - `swift test`: 170 passed (166 after the merge, plus 4 new: a partial answer then `malformedAnswer` is kept as uncited, `malformedAnswer` with no text still fails, the non-streaming path makes one request and yields once, `answerable` skips text-less candidates and stops at four).
+  - Unsigned device and simulator builds: succeeded.
+  - Headless `xcodebuild test` on the iPhone 17e / iOS 27.2 simulator: 37 passed, 0 failed. `ArticleWebViewTests/testLongHeaderScrollAndFontThemeRestoration`, which flaked for the reviewer, passed.
+  - `ci_post_clone.sh`: passed.
+  - Still not verified: whether `.required` makes exactly one tool call or keeps calling, whether every query reports `.complete`, and everything that needs the real model.
 
 ## Not yet tested
 

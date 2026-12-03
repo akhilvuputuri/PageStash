@@ -49,6 +49,10 @@ public protocol LocalLanguageModel: Sendable {
   /// with no source numbers, which is shown as uncited.
   func streamCitedAnswer(_ request: CitedAnswerRequest)
     -> AsyncThrowingStream<CitedAnswerDraft, Error>
+  /// Like `streamCitedAnswer`, as one plain request (for Siri and Shortcuts, which may run in the
+  /// background, where Apple advises against streaming). The default returns the stream's last
+  /// element.
+  func respondCitedAnswer(_ request: CitedAnswerRequest) async throws -> CitedAnswerDraft
 }
 
 /// One call for a cited answer: instructions, prompt (`LibraryQuestion`) and the answer cap.
@@ -158,6 +162,11 @@ extension LocalLanguageModel {
   public var location: ModelLocation { .onDevice }
   public var reservedTokens: Int { 0 }
   public func tokenCount(_ text: String) async -> Int? { nil }
+  public func respondCitedAnswer(_ request: CitedAnswerRequest) async throws -> CitedAnswerDraft {
+    var last = CitedAnswerDraft()
+    for try await draft in streamCitedAnswer(request) { last = draft }
+    return last
+  }
   public func streamCitedAnswer(_ request: CitedAnswerRequest)
     -> AsyncThrowingStream<CitedAnswerDraft, Error>
   {

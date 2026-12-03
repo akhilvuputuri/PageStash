@@ -7,7 +7,9 @@ import Foundation
 ///
 /// 1. Candidates (`candidates`): the local full-text index ranks articles whose title or text
 ///    contain the question's words (`LocalStore.rankedSearch`); notes' topics and one-line gists
-///    that share words with the question add to an article's score. The best `maxArticles` are kept.
+///    that share words with the question add to an article's score. The best `maxArticles` that
+///    have downloaded text or a gist are kept (`answerable`), so title-only matches can't crowd
+///    out articles that can answer.
 /// 2. Passages (`sources`): every candidate's text is split like `ArticleQuestion` does, all
 ///    passages are scored together, each article's best passage goes in first and the rest fill
 ///    the budget by score. Every passage stays tagged with its article, which becomes source [n].
@@ -21,8 +23,12 @@ public enum LibraryQuestion {
   /// Earlier turns kept for follow-up questions, newest first, within `historyTokens`.
   public static let maxTurns = 3
   static let historyTokens = 450
-  /// The answer: at most 120 words (about 165 tokens) plus the source list and the schema's keys.
-  static let answerTokens = 300
+  /// The answer cap, from `GuidedCitedAnswer`'s own maximum: 120 words is about 162 tokens of
+  /// English (1.35 per word); the answer is written in the question's language, which can cost
+  /// up to three times that (486), and the source list (at most four numbers) and the keys and
+  /// braces add about 14. Review fix, 3 December 2026 (it was 300, which a non-English answer
+  /// could exceed, cutting off the source list that comes last).
+  static let answerTokens = 500
   /// Instructions (166 estimated tokens), the schema the framework adds to the prompt for guided
   /// generation (`GuidedCitedAnswer`'s JSON schema measured 405 characters, about 135), the
   /// question (at most 300 characters, about 100) and the prompt's labels: about 420.
@@ -117,7 +123,8 @@ public enum LibraryQuestion {
     return clipped + " " + String(last.question.prefix(maxQuestionCharacters))
   }
 
-  /// The best `maxArticles` articles for the question, best first. `searchHits` are full-text
+  /// Every matching article for the question, best first (at most the search hits plus the
+  /// articles whose notes match); `answerable` keeps the first `maxArticles` that can answer. `searchHits` are full-text
   /// matches best first (`LocalStore.rankedSearch`); `eligible` are the library's article IDs
   /// (saved, not in Trash), which also breaks ties by their order. A full-text match scores
   /// 2/(1 + rank); each question word among a note's topics adds 1, and in its gist 0.5.
@@ -139,7 +146,20 @@ public enum LibraryQuestion {
       if score > 0 { scored.append((id, score, order)) }
     }
     return scored.sorted { $0.score != $1.score ? $0.score > $1.score : $0.order < $1.order }
-      .prefix(maxArticles).map(\.id)
+      .map(\.id)
+  }
+
+  /// The first `maxArticles` of `ranked` that `load` finds with downloaded text or a gist, in
+  /// order. Articles are loaded one at a time, so only as many are read as needed.
+  public static func answerable(_ ranked: [String], load: (String) -> Article?) -> [Article] {
+    var result: [Article] = []
+    for id in ranked {
+      guard result.count < maxArticles else { break }
+      guard let article = load(id) else { continue }
+      let hasText = !(article.text ?? "").isEmpty || !(article.gist ?? "").isEmpty
+      if hasText { result.append(article) }
+    }
+    return result
   }
 
   /// True when no candidate covers at least half of the question's words in its title, text or
@@ -156,18 +176,18 @@ public enum LibraryQuestion {
     }
   }
 
-  /// IDs in order without repeats, `preferred` first, at most `maxArticles`.
+  /// IDs in order without repeats, `preferred` first.
   public static func merge(_ preferred: [String], _ others: [String]) -> [String] {
     var seen = Set<String>()
-    return Array((preferred + others).filter { seen.insert($0).inserted }.prefix(maxArticles))
+    return (preferred + others).filter { seen.insert($0).inserted }
   }
 
   // MARK: Passages and budget
 
   /// Estimated tokens for passages: a fraction of the window left after the answer, the fixed
   /// overhead and the conversation so far. With the on-device model's 4,096 tokens and no earlier
-  /// turns, 0.6 gives (4096 - 300 - 450) * 0.6 = 2,007 estimated tokens (about 6,000 characters
-  /// of English, which is nearer 1,500 real tokens since the estimate is pessimistic).
+  /// turns, 0.6 gives (4096 - 500 - 450) * 0.6 = 1,887 estimated tokens (about 5,700 characters
+  /// of English, which is nearer 1,400 real tokens since the estimate is pessimistic).
   public static func passageBudget(
     _ model: any LocalLanguageModel, historyTokens: Int, fraction: Double
   ) -> Int {
@@ -311,9 +331,14 @@ public enum LibraryQuestion {
 
   /// Streams the answer so far from the given candidate articles (best first). Throws
   /// `Failure.nothingFound` without calling the model when there is nothing to answer from, and
-  /// retries once with fewer passages if the window overflows before any text arrives.
+  /// retries once with fewer passages if the window overflows before any text arrives. An answer
+  /// cut off at the cap (or otherwise unreadable as the schema) after text arrived is kept and
+  /// finished as it stands, uncited if its source list was cut. With `streaming` false (Siri and
+  /// Shortcuts, which may run in the background, where Apple advises against streaming) the
+  /// model makes one plain request and the finished answer is the only element.
   public static func answer(
-    _ question: String, history: [Turn], articles: [Article], model: any LocalLanguageModel
+    _ question: String, history: [Turn], articles: [Article], model: any LocalLanguageModel,
+    streaming: Bool = true
   ) -> AsyncThrowingStream<Answer, Error> {
     let question = String(
       question.trimmingCharacters(in: .whitespacesAndNewlines).prefix(maxQuestionCharacters))
@@ -334,12 +359,21 @@ public enum LibraryQuestion {
               maxResponseTokens: answerTokens + model.reservedTokens)
             var last: CitedAnswerDraft?
             do {
-              for try await draft in model.streamCitedAnswer(request) {
-                last = draft
-                continuation.yield(resolve(draft, sources: chosen, complete: false))
+              if streaming {
+                for try await draft in model.streamCitedAnswer(request) {
+                  last = draft
+                  continuation.yield(resolve(draft, sources: chosen, complete: false))
+                }
+              } else {
+                last = try await model.respondCitedAnswer(request)
               }
             } catch LocalModelError.contextTooLong where last == nil {
               continue
+            } catch LocalModelError.malformedAnswer
+              where !(last?.answer ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            {
+              // Cut off at the cap after the answer was written: keep what arrived (as
+              // `LocalReadingContext` keeps a partial note) rather than losing it.
             }
             guard let last, !(last.answer ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             else { throw LocalModelError.emptyAnswer }

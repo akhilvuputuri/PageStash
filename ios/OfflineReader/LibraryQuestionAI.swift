@@ -2,15 +2,17 @@ import Foundation
 import ReaderCore
 
 /// "Ask Your Library" on the app side (3 December 2026): gathers the library's candidates on this
-/// iPhone and streams `LibraryQuestion`'s cited answer from Apple's on-device model. It shares
-/// LocalAI's one-job-at-a-time scheduling through `hold`/`release`, like an open Reading Context
-/// sheet: quiet note work stops while a question is answered and resumes after. Never uses
-/// Private Cloud Compute; nothing leaves the iPhone.
+/// iPhone and streams `LibraryQuestion`'s cited answer from Apple's on-device model. While a
+/// question is answered it holds LocalAI like an open Reading Context sheet (`hold`/`release`),
+/// which pauses quiet note work so it doesn't compete for the model. Never uses Private Cloud
+/// Compute; nothing leaves the iPhone.
 extension LocalAI {
   /// Streams the answer so far. Earlier turns of the conversation give follow-ups their context.
-  func askLibrary(_ question: String, history: [LibraryQuestion.Turn])
-    -> AsyncThrowingStream<LibraryQuestion.Answer, Error>
-  {
+  /// With `streaming` false (the App Intent) the model makes one plain request and the finished
+  /// answer is the only element.
+  func askLibrary(
+    _ question: String, history: [LibraryQuestion.Turn], streaming: Bool = true
+  ) -> AsyncThrowingStream<LibraryQuestion.Answer, Error> {
     refreshAvailability()
     let availability = self.availability
     let store = state?.store
@@ -25,20 +27,17 @@ extension LocalAI {
             throw LocalModelError.unavailable(availability)
           }
           let retrieval = LibraryQuestion.retrievalText(question, history: history)
-          let local = await Task.detached {
-            Self.localCandidates(retrieval, items: items, notes: notes, store: store)
+          let (local, baseline, weak) = await Task.detached {
+            let local = Self.localCandidates(retrieval, items: items, notes: notes, store: store)
+            let baseline = Self.articles(local, items: items, notes: notes, store: store)
+            return (local, baseline, LibraryQuestion.isWeak(question: retrieval, articles: baseline))
           }.value
-          var articles = await Task.detached {
-            Self.articles(local, items: items, notes: notes, store: store)
-          }.value
+          var articles = baseline
           // iOS 27: when the word match is weak, let the model search Spotlight by meaning.
           // Anything that fails or finds nothing leaves the baseline's candidates as they are.
-          if LibrarySpotlight.isAvailable,
-            LibraryQuestion.isWeak(question: retrieval, articles: articles)
-          {
+          if LibrarySpotlight.isAvailable, weak {
             let library = Set(items.map(\.id))
-            let found = ((try? await LibrarySpotlight.articleIDs(for: question)) ?? [])
-              .filter(library.contains)
+            let found = await LibrarySpotlight.articleIDs(for: retrieval).filter(library.contains)
             try Task.checkCancellation()
             if !found.isEmpty {
               let merged = LibraryQuestion.merge(found, local)
@@ -48,7 +47,7 @@ extension LocalAI {
             }
           }
           for try await answer in LibraryQuestion.answer(
-            question, history: history, articles: articles, model: model)
+            question, history: history, articles: articles, model: model, streaming: streaming)
           {
             continuation.yield(answer)
           }
@@ -64,7 +63,7 @@ extension LocalAI {
     }
   }
 
-  /// The best articles by the local full-text index and saved notes.
+  /// Every matching article by the local full-text index and saved notes, best first.
   nonisolated static func localCandidates(
     _ question: String, items: [ReadingItem], notes: [String: LibraryQuestion.NoteHint],
     store: LocalStore?
@@ -74,12 +73,12 @@ extension LocalAI {
       question: question, searchHits: hits, notes: notes, eligible: items.map(\.id))
   }
 
-  /// The candidates with their downloaded text, in the order given.
+  /// The first `LibraryQuestion.maxArticles` of `ids` with downloaded text or a gist, in order.
   nonisolated static func articles(
     _ ids: [String], items: [ReadingItem], notes: [String: LibraryQuestion.NoteHint],
     store: LocalStore?
   ) -> [LibraryQuestion.Article] {
-    ids.compactMap { id in
+    LibraryQuestion.answerable(ids) { id in
       guard let item = items.first(where: { $0.id == id }) else { return nil }
       return LibraryQuestion.Article(
         id: id, title: item.title,
