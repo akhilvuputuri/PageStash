@@ -104,6 +104,7 @@ struct LibraryView: View {
         archived: false, showImports: $showImports, showSettings: $showSettings,
         transition: transition
       )
+        .nowListeningBar()
         .toolbar {
           ToolbarItem(placement: .topBarLeading) {
             Button {
@@ -1019,24 +1020,27 @@ struct ReaderScreen: View {
               }
             }
             .overlay(alignment: .bottom) {
-              if let linkNotice {
-                Button {
-                  linkNoticeDismissal?.cancel()
-                  withAnimation(reduceMotion ? nil : .default) { self.linkNotice = nil }
-                } label: {
-                  Label(
-                    linkNotice.message,
-                    systemImage: linkNotice == Self.savingNotice
-                      ? "arrow.up.circle"
-                      : linkNotice.saved ? "checkmark.circle" : "exclamationmark.triangle")
+              VStack(spacing: 8) {
+                if !scrollState.barsHidden { ListeningControls(itemID: item.id) }
+                if let linkNotice {
+                  Button {
+                    linkNoticeDismissal?.cancel()
+                    withAnimation(reduceMotion ? nil : .default) { self.linkNotice = nil }
+                  } label: {
+                    Label(
+                      linkNotice.message,
+                      systemImage: linkNotice == Self.savingNotice
+                        ? "arrow.up.circle"
+                        : linkNotice.saved ? "checkmark.circle" : "exclamationmark.triangle")
+                  }
+                  .font(.subheadline)
+                  .foregroundStyle(linkNotice.saved ? tokens.ink.color : tokens.warning.color)
+                  .padding(.horizontal, 16).padding(.vertical, 10)
+                  .background(.thickMaterial, in: .capsule)
+                  .padding()
+                  .accessibilityHint("Dismisses this message")
+                  .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
-                .font(.subheadline)
-                .foregroundStyle(linkNotice.saved ? tokens.ink.color : tokens.warning.color)
-                .padding(.horizontal, 16).padding(.vertical, 10)
-                .background(.thickMaterial, in: .capsule)
-                .padding()
-                .accessibilityHint("Dismisses this message")
-                .transition(.move(edge: .bottom).combined(with: .opacity))
               }
             }
 
@@ -1140,6 +1144,11 @@ struct ReaderScreen: View {
             } label: {
               Image(systemName: "textformat.size")
             }.accessibilityLabel("Text and theme")
+          }
+          if isReadable(item) {
+            ToolbarItem(placement: .bottomBar) {
+              ListenButton(item: item, scrollState: scrollState, progress: readingProgress)
+            }
           }
           ToolbarItem(placement: .bottomBar) { Spacer() }
           if isReadable(item) {

@@ -518,6 +518,7 @@ import SwiftUI
     clearLocal()
   }
   private func clearLocal() {
+    ListeningPlayer.shared.stop()
     syncCoordinator.cancel()
     refreshing = false
     BGTaskScheduler.shared.cancelAllTaskRequests()

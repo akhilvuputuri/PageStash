@@ -1,3 +1,4 @@
+import Combine
 import ReaderCore
 import SwiftUI
 import WebKit
@@ -38,6 +39,8 @@ struct ArticleHeader: Equatable {
 }
 @MainActor final class ArticleScrollState: ObservableObject {
   var flush: (() -> Void)?
+  /// Measures how far through the text the first line on screen is, for starting to listen there.
+  var textPosition: ((@escaping (Double?) -> Void) -> Void)?
   /// Bars recede while reading down and return on scrolling up, a tap, or at either end.
   @Published var barsHidden = false
 }
@@ -225,6 +228,7 @@ struct ArticleWebView: UIViewRepresentable {
     tap.cancelsTouchesInView = false
     tap.delegate = context.coordinator
     web.addGestureRecognizer(tap)
+    context.coordinator.observeListening(web)
     return web
   }
   func updateUIView(_ web: WKWebView, context: Context) {
@@ -232,6 +236,10 @@ struct ArticleWebView: UIViewRepresentable {
     scrollState.flush = { [weak web, weak coordinator = context.coordinator] in
       guard let web else { return }
       coordinator?.save(web.scrollView)
+    }
+    scrollState.textPosition = { [weak web, weak coordinator = context.coordinator] done in
+      guard let web, let coordinator else { return done(nil) }
+      coordinator.visibleTextFraction(web, done)
     }
     if context.coordinator.loaded != url {
       context.coordinator.loaded = url
@@ -269,6 +277,10 @@ struct ArticleWebView: UIViewRepresentable {
     var position = 0.0
     var generation = 0
     var layoutObservation: NSKeyValueObservation?
+    /// Follows the sentence being read aloud (ListeningViews.swift).
+    var listeningObservation: AnyCancellable?
+    /// When the reader last started dragging; listening doesn't scroll for a moment after.
+    var lastUserScroll = Date.distantPast
     /// Reads the same heights as the style script, without restyling.
     static let measureScript = """
       (() => {
@@ -345,6 +357,7 @@ struct ArticleWebView: UIViewRepresentable {
       lastSaved = Date()
       restoring = false
       parent.readingProgress?.update(progress)
+      showListeningCue(web)
     }
 
     /// The document can lay out again after it was measured, for example after a late viewport
@@ -486,6 +499,7 @@ struct ArticleWebView: UIViewRepresentable {
     ) -> Bool { true }
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
       dragStart = scrollView.contentOffset.y
+      lastUserScroll = Date()
     }
     func scrollViewWillEndDragging(
       _ scrollView: UIScrollView, withVelocity velocity: CGPoint,

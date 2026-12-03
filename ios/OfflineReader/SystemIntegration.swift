@@ -294,5 +294,10 @@ struct ReaderShortcuts: AppShortcutsProvider {
       intent: MarkDoneReadingIntent(),
       phrases: ["Mark done reading in \(.applicationName)", "I'm done reading in \(.applicationName)"],
       shortTitle: "Done Reading", systemImageName: "checkmark.circle")
+    // Listening lives in ListeningPlayer.swift.
+    AppShortcut(
+      intent: ListenToArticleIntent(),
+      phrases: ["Listen in \(.applicationName)", "Continue listening in \(.applicationName)"],
+      shortTitle: "Listen", systemImageName: "headphones")
   }
 }
