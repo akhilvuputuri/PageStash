@@ -1012,6 +1012,13 @@ Branch `fix/extraction-sandbox`, on `e0ae7f4` (the reviewed head of `fix/backend
 - **Xcode Cloud.** Next Build Number should be 16 after build 15 (0.6.0); `ci_post_clone.sh` refuses the archive if it is lower. The result of the `v0.6.1` tag build is recorded after it finishes.
 - **Not verified before release.** Everything visual and interactive in #76 and #77 (no simulator UI was driven), real Safari/Chrome sharing, VoiceOver, and automatic download removal against a really full limit. The TestFlight build on the owner's iPhone is the first such check.
 
+### Backend dependency updates for `npm audit` (3 December 2026)
+
+- **Why.** CI's `npm audit --omit=dev --audit-level=high` step began failing on `main` (seen on PR 81, which changes no backend code): advisories published after 13 November 2026 for `ws` (high), `cross-spawn` (critical, Windows-only command injection), `hono` and `@hono/node-server` (moderate). All four are transitive dependencies.
+- **Change.** `npm audit fix` in `backend/`: lockfile only. `@hono/node-server` 2.1.3 → 2.1.11, `cross-spawn` 7.0.6 → 7.1.2, `hono` 4.13.13 → 4.13.23, `ws` 8.22.0 → 8.23.1. `package.json` is unchanged.
+- **Tested locally (Node 22).** `npm audit --omit=dev --audit-level=high`: 0 vulnerabilities. `npm run check` passes, `npm test`: 77 pass, 0 fail, `npm run build` passes.
+- **Not deployed.** Production still runs the backend deployed before 13 November 2026; the 13 November backend changes and this update are all undeployed.
+
 ## Not yet tested
 
 - On-device Reading Context against Apple's real on-device model: prompt fit, part sizes, parse success, output quality, guardrail refusals, injection resistance, latency per note and question answers. The development Mac reported `modelNotReady` throughout 12 November 2026.
