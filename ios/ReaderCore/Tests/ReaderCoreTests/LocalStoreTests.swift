@@ -132,6 +132,38 @@ final class LocalStoreTests: XCTestCase {
     try install(new, asset: b, item: second, store: store)
     XCTAssertEqual(try store.installedVersion(id), 2)
   }
+  func testTranslationsAreKeptPerVersionAndPairAndGoWithTheDownload() throws {
+    let old = Data("<p>Bonjour</p>".utf8)
+    let new = Data("<p>Bonsoir</p>".utf8)
+    let a = asset(old)
+    let b = asset(new)
+    let id = UUID().uuidString
+    let first = ReadingItem(id: id, title: "Article", assets: [a])
+    let second = ReadingItem(id: id, title: "Article", contentVersion: 2, revision: 2, assets: [b])
+    let store = try LocalStore(root: root)
+    try store.apply(LibraryPage(items: [first], cursor: 1))
+    let translation = ArticleTranslation.Stored(
+      source: "fr", target: "en", fingerprint: ArticleTranslation.fingerprint(["Bonjour"]),
+      blocks: [0: "Hello"])
+    XCTAssertThrowsError(try store.saveTranslation(translation, for: id), "Nothing installed yet")
+    try install(old, asset: a, item: first, store: store)
+    try store.saveTranslation(translation, for: id)
+    XCTAssertEqual(try store.translation(id, source: "fr", target: "en"), translation)
+    XCTAssertNil(try store.translation(id, source: "fr", target: "de"))
+    let reopened = try LocalStore(root: root)
+    XCTAssertEqual(try reopened.translation(id, source: "fr", target: "en"), translation)
+    // A new version of the article replaces the old text, and its translation with it.
+    try store.apply(LibraryPage(items: [second], cursor: 2))
+    try install(new, asset: b, item: second, store: store)
+    XCTAssertNil(try store.translation(id, source: "fr", target: "en"))
+    try store.saveTranslation(translation, for: id)
+    try store.evictDownload(id)
+    XCTAssertNil(try store.translation(id, source: "fr", target: "en"))
+    try install(new, asset: b, item: second, store: store)
+    try store.saveTranslation(translation, for: id)
+    try store.edit(id, ItemPatch(deleted: true))
+    XCTAssertNil(try store.translation(id, source: "fr", target: "en"))
+  }
   func testPendingEditsSurviveRefreshAndAcknowledgementRace() throws {
     let id = UUID().uuidString
     let item = ReadingItem(id: id, title: "Reading", assets: [])

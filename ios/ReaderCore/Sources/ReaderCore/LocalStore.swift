@@ -28,6 +28,10 @@ public final class LocalStore: @unchecked Sendable {
       "CREATE TABLE IF NOT EXISTS verified(item TEXT,version INTEGER,asset TEXT,sha256 TEXT,size INTEGER,PRIMARY KEY(item,version,asset))"
     )
     try execute("CREATE TABLE IF NOT EXISTS contexts(item TEXT PRIMARY KEY,json TEXT NOT NULL)")
+    // On-device translations of downloaded articles; they go with the download.
+    try execute(
+      "CREATE TABLE IF NOT EXISTS translations(item TEXT,version INTEGER,pair TEXT,json TEXT NOT NULL,PRIMARY KEY(item,version,pair))"
+    )
   }
   deinit { sqlite3_close(db) }
   private func synchronized<T>(_ action: () throws -> T) rethrows -> T {
@@ -134,6 +138,7 @@ public final class LocalStore: @unchecked Sendable {
         try? FileManager.default.removeItem(at: root.appendingPathComponent(item.id))
         try? execute("DELETE FROM lengths WHERE id=?", [item.id])
         try? execute("DELETE FROM contexts WHERE item=?", [item.id])
+        try? execute("DELETE FROM translations WHERE item=?", [item.id])
         try? unpin(item.id)
       }
     }
@@ -169,6 +174,7 @@ public final class LocalStore: @unchecked Sendable {
         try execute("DELETE FROM search WHERE id=?", [id])
         try execute("DELETE FROM lengths WHERE id=?", [id])
         try execute("DELETE FROM contexts WHERE item=?", [id])
+        try execute("DELETE FROM translations WHERE item=?", [id])
       }
     }
   }
@@ -438,6 +444,7 @@ public final class LocalStore: @unchecked Sendable {
         try execute(
           "INSERT OR REPLACE INTO lengths(id,words) VALUES(?,?)",
           [itemID, String(Self.wordCount(body))])
+        try execute("DELETE FROM translations WHERE item=? AND version<>?", [itemID, String(version)])
       }
       if item.assets.allSatisfy({ hasAsset(item, $0) }) {
         // Keep the previous version through partial replacement, then reclaim its storage.
@@ -506,6 +513,38 @@ public final class LocalStore: @unchecked Sendable {
     }
     return count
   }
+  /// The saved translation of the article's installed text into a language, if there is one.
+  public func translation(_ id: String, source: String, target: String) throws
+    -> ArticleTranslation.Stored?
+  {
+    try synchronized {
+      let version = try installedVersion(id)
+      guard version > 0,
+        let json = try rows(
+          "SELECT json FROM translations WHERE item=? AND version=? AND pair=?",
+          [id, String(version), ArticleTranslation.pair(source: source, target: target)]
+        ).first?.first
+      else { return nil }
+      return try decoder.decode(ArticleTranslation.Stored.self, from: Data(json.utf8))
+    }
+  }
+  /// Keeps a finished translation of the installed text on this device. It is removed with the
+  /// download, when a new version of the article is installed, and when the article is deleted.
+  public func saveTranslation(_ translation: ArticleTranslation.Stored, for id: String) throws {
+    try synchronized {
+      let version = try installedVersion(id)
+      guard version > 0, let item = try item(id), !item.deleted else {
+        throw ReaderError.missingItem
+      }
+      try execute(
+        "INSERT OR REPLACE INTO translations(item,version,pair,json) VALUES(?,?,?,?)",
+        [
+          id, String(version),
+          ArticleTranslation.pair(source: translation.source, target: translation.target),
+          String(decoding: try encoder.encode(translation), as: UTF8.self),
+        ])
+    }
+  }
   /// Removes an article's files at the reader's request. Its automatic download pauses until the
   /// reader asks for it again, so it isn't fetched straight back.
   public func removeDownload(_ id: String) throws {
@@ -551,6 +590,7 @@ public final class LocalStore: @unchecked Sendable {
     try execute("DELETE FROM verified WHERE item=?", [id])
     try execute("DELETE FROM search WHERE id=?", [id])
     try execute("DELETE FROM lengths WHERE id=?", [id])
+    try execute("DELETE FROM translations WHERE item=?", [id])
     if let item = try item(id) {
       try execute("INSERT INTO search(id,title,body) VALUES(?,?,'')", [id, item.title])
     }
