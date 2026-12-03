@@ -1214,6 +1214,14 @@ Branch `fix/extraction-sandbox`, on `e0ae7f4` (the reviewed head of `fix/backend
 - **Xcode Cloud.** The result of the `v0.6.1` tag build (16) was never confirmed because App Store Connect was signed out; `ci_post_clone.sh` refuses the archive if Xcode Cloud's build number is lower than 17. The result of the `v0.7.0` tag build is recorded after it finishes.
 - **Not verified before release.** None of the seven features has run on a physical iPhone: real on-device model output, anything audible in Listen (first check: clipped sentence endings, locked-screen playback), background runs while charging, real translation, widgets, controls, Siri and Shortcuts. The TestFlight build on the owner's iPhone is the first such check.
 
+### Backend deploy and `v0.7.0` tag (3 December 2026)
+
+- **Tag (done, result not seen).** #90 merged as `dff6752`; the owner said "tag it" and `v0.7.0` was pushed on `dff6752`. The Xcode Cloud build result was **not observed**: App Store Connect was signed out in the browser. The `v0.6.1` build (16) is likewise still unconfirmed.
+- **Backend deploy (reported, from Northflank).** Under the owner's 13 November authorization, build `playful-hand-7334` of `dff6752` was started manually from the service's Commits page and deployed to `reader-api` by the existing deploy-on-build setting (deployment `reader-api-699f6d6d76`). The service showed Running 1/1, 1/1 health checks passing, 0 restarts, about 153 of 512 MB memory two minutes after start. The previous deployment was `1489841` (`married-grass-6826`).
+- **Live checks (tested).** `/health` returned 200 `{"ok":true}`, anonymous `/v1/library` 401, OAuth protected-resource discovery 200.
+- **What this deploy brings.** Import robustness (#75), extraction in a bounded child process (#78) and the dependency security updates (#83). No migration and no new required environment variable since `1489841`.
+- **Not verified.** No real import was run against the new backend; memory under a heavy page and the `Import failed` log codes have not been looked at in production.
+
 ## Not yet tested
 
 - On-device Reading Context against Apple's real on-device model: prompt fit, part sizes, parse success, output quality, guardrail refusals, injection resistance, latency per note and question answers. The development Mac reported `modelNotReady` throughout 12 November 2026.
