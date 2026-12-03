@@ -130,11 +130,13 @@ private struct ArticleCard: View {
       }
       HStack(spacing: 8) {
         // Runs in the app, which marks it done through the reader's Done Reading path and syncs.
+        // An article not yet started says Archive, which is what that does to it.
+        let finish = display.finish ?? .done
         Button(intent: FinishArticleIntent(articleID: article.id)) {
-          Label("Done", systemImage: "checkmark")
+          Label(finish.title, systemImage: finish.systemImage)
             .frame(maxWidth: .infinity, minHeight: 32)
         }
-        .accessibilityLabel("Mark done reading")
+        .accessibilityLabel(finish.accessibilityLabel)
         if display.canAdvance {
           Button(intent: ShowNextArticleIntent()) {
             Label("Next", systemImage: "forward")

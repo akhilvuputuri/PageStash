@@ -9,8 +9,9 @@ struct RootView: View {
     Group { if state.session == nil { LoginView() } else { LibraryView() } }.readerTheme()
       .onOpenURL { url in
         if let id = ContinueReading.itemID(from: url) { state.open(id) }
-        // The widgets' "Save something to read".
-        if url == ContinueReading.saveLink { SaveSheetRequest.shared.show() }
+        // The widgets' "Save something to read". Signed out, the app shows sign-in instead, and the
+        // request isn't kept to pop up after signing in.
+        if url == ContinueReading.saveLink, state.session != nil { SaveSheetRequest.shared.show() }
       }
       .onContinueUserActivity(CSSearchableItemActionType) { activity in
         if let id = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String {

@@ -61,7 +61,8 @@ final class ReadingWidgetTests: XCTestCase {
     XCTAssertEqual(first.inline, "3 to read · 12 min left")
 
     var cursor = ReadingWidget.advance(snapshot, cursor: nil)
-    XCTAssertEqual(cursor, ReadingWidget.Cursor(lead: "current", showing: "a"))
+    XCTAssertEqual(
+      cursor, ReadingWidget.Cursor(lead: "current", leadProgress: 0.4, showing: "a"))
     let second = ReadingWidget.display(snapshot, cursor: cursor)
     XCTAssertEqual(second.state, .upNext)
     XCTAssertEqual(second.article?.id, "a")
@@ -84,6 +85,35 @@ final class ReadingWidgetTests: XCTestCase {
     let finished = ReadingWidget.Snapshot(
       article: article("current"), upNext: [article("b")], updated: date)
     XCTAssertEqual(ReadingWidget.display(finished, cursor: cursor).article?.id, "current")
+  }
+
+  func testCursorIsIgnoredOnceTheSameLeadIsReadFurther() {
+    let before = ReadingWidget.Snapshot(
+      article: article("current", progress: 0.2), upNext: [article("a")], updated: date)
+    let cursor = ReadingWidget.advance(before, cursor: nil)
+    XCTAssertEqual(ReadingWidget.display(before, cursor: cursor).article?.id, "a")
+    // The owner opened the same article in the app and read on: the widget returns to it.
+    let readOn = ReadingWidget.Snapshot(
+      article: article("current", progress: 0.5), upNext: [article("a")], updated: date)
+    let display = ReadingWidget.display(readOn, cursor: cursor)
+    XCTAssertEqual(display.article?.id, "current")
+    XCTAssertEqual(display.state, .continueReading)
+  }
+
+  func testFinishButtonSaysArchiveForAnArticleNotStarted() {
+    let snapshot = ReadingWidget.Snapshot(
+      article: article("current", progress: 0.3), upNext: [article("a")], updated: date)
+    XCTAssertEqual(ReadingWidget.display(snapshot, cursor: nil).finish, .done)
+    let next = ReadingWidget.advance(snapshot, cursor: nil)
+    let shown = ReadingWidget.display(snapshot, cursor: next)
+    XCTAssertEqual(shown.article?.id, "a")
+    XCTAssertEqual(shown.finish, .archive)
+    XCTAssertEqual(shown.finish?.title, "Archive")
+    XCTAssertEqual(shown.finish?.accessibilityLabel, "Archive without reading")
+    XCTAssertEqual(ReadingWidget.Finish.done.title, "Done")
+    XCTAssertNil(
+      ReadingWidget.display(ReadingWidget.Snapshot(article: nil, updated: date), cursor: nil)
+        .finish)
   }
 
   func testNothingInProgressShowsTheTopUpNextArticle() {

@@ -64,6 +64,14 @@ import XCTest
     XCTAssertNil(ContinueReading.load()?.article)
     XCTAssertEqual(ContinueReading.display().state, .signedOut)
   }
+  func testOpeningAnArticleClearsTheWidgetsNextCursor() {
+    let defaults = UserDefaults.standard
+    let previous = defaults.object(forKey: SystemIntegration.lastOpenedKey)
+    defer { defaults.set(previous, forKey: SystemIntegration.lastOpenedKey) }
+    ContinueReading.cursor = ReadingWidget.Cursor(lead: "a", leadProgress: 0.2, showing: "b")
+    SystemIntegration.didOpen("a")
+    XCTAssertNil(ContinueReading.cursor, "Reopening the lead brings the widget back to it")
+  }
   func testSaveDeepLinkIsDistinctFromArticleLinks() {
     XCTAssertNil(ContinueReading.itemID(from: ContinueReading.saveLink))
     XCTAssertNil(ContinueReading.itemID(from: ContinueReading.appLink))

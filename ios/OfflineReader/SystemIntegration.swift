@@ -44,6 +44,12 @@ import WidgetKit
   static func didOpen(_ id: String) {
     UserDefaults.standard.set(id, forKey: lastOpenedKey)
     ArticleDonation.opened(id)
+    // Opening an article in the app brings the widget back to what is being read, even when it is
+    // the same article the widget's Next moved away from.
+    if ContinueReading.cursor != nil {
+      ContinueReading.cursor = nil
+      reloadWidgets()
+    }
   }
 
   /// Unfinished Library articles ranked for reading next (`LibraryQueries.upNext`), including the

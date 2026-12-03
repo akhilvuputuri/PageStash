@@ -69,12 +69,17 @@ public enum ReadingWidget {
   }
 
   /// The article the widget's Next button moved to, and the lead it moved away from. When the
-  /// lead changes (another article was opened, or this one finished) the cursor no longer applies.
+  /// lead changes (another article was opened, or this one finished) or its progress changes (it
+  /// was read further), the cursor no longer applies. The app also clears it whenever an article
+  /// is opened, so opening the article in progress again brings the widget back to it.
   public struct Cursor: Codable, Equatable, Sendable {
     public let lead: String
+    /// The lead's progress when Next was tapped.
+    public let leadProgress: Double
     public let showing: String
-    public init(lead: String, showing: String) {
+    public init(lead: String, leadProgress: Double = 0, showing: String) {
       self.lead = lead
+      self.leadProgress = leadProgress
       self.showing = showing
     }
   }
@@ -110,6 +115,17 @@ public enum ReadingWidget {
     return max(1, Int((Double(minutes) * (1 - position)).rounded(.up)))
   }
 
+  /// The finish button marks the article done reading and archives it, as Done Reading does. For
+  /// an article not yet started that reads as archiving it, so the label says so.
+  public enum Finish: Equatable, Sendable {
+    case done, archive
+    public var title: String { self == .done ? "Done" : "Archive" }
+    public var accessibilityLabel: String {
+      self == .done ? "Mark done reading" : "Archive without reading"
+    }
+    public var systemImage: String { self == .done ? "checkmark" : "archivebox" }
+  }
+
   /// What a widget shows.
   public struct Display: Equatable, Sendable {
     public enum State: Equatable, Sendable {
@@ -125,6 +141,8 @@ public enum ReadingWidget {
     }
     public let state: State
     public let article: Article?
+    /// What the widget's finish button says for `article`.
+    public var finish: Finish? { article.map { $0.progress > 0 ? .done : .archive } }
     /// Rows for the Up Next list widget.
     public let list: [Article]
     /// Whether Next has another article to move to.
@@ -166,11 +184,15 @@ public enum ReadingWidget {
     guard candidates.count > 1, let lead = candidates.first else { return nil }
     let shown = showing(candidates, cursor: cursor) ?? lead
     let index = candidates.firstIndex(of: shown) ?? 0
-    return Cursor(lead: lead.id, showing: candidates[(index + 1) % candidates.count].id)
+    return Cursor(
+      lead: lead.id, leadProgress: lead.progress,
+      showing: candidates[(index + 1) % candidates.count].id)
   }
 
   private static func showing(_ candidates: [Article], cursor: Cursor?) -> Article? {
-    guard let cursor, cursor.lead == candidates.first?.id else { return nil }
+    guard let cursor, let lead = candidates.first, cursor.lead == lead.id,
+      cursor.leadProgress == lead.progress
+    else { return nil }
     return candidates.first { $0.id == cursor.showing }
   }
 
