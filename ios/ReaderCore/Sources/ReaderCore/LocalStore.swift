@@ -589,6 +589,28 @@ public final class LocalStore: @unchecked Sendable {
       Set(try rows("SELECT id FROM search WHERE search MATCH ?", [match]).map { $0[0] })
     }
   }
+  /// Articles whose title or downloaded text contains any of the question's content words (by
+  /// prefix, so "models" finds "model"), best first by FTS5's BM25 rank, with a title match
+  /// weighted three times a body match. For "Ask Your Library" (`LibraryQuestion`). Update,
+  /// 3 December 2026.
+  public func rankedSearch(_ question: String, limit: Int) throws -> [String] {
+    guard let match = Self.anyWordExpression(question) else { return [] }
+    return try synchronized {
+      try rows(
+        "SELECT id FROM search WHERE search MATCH ? ORDER BY bm25(search,0.0,3.0,1.0) LIMIT \(max(1, limit))",
+        [match]
+      ).map { $0[0] }
+    }
+  }
+  /// The question's content words (`ArticleText.keywords`: no stop words, endings stripped) as
+  /// quoted prefixes joined with OR. Nil when none is left.
+  public static func anyWordExpression(_ question: String) -> String? {
+    var seen = Set<String>()
+    let words = ArticleText.keywords(question).filter { seen.insert($0).inserted }
+      .prefix(maxSearchWords)
+      .map { "\"" + $0.replacingOccurrences(of: "\"", with: "\"\"") + "\"*" }
+    return words.isEmpty ? nil : words.joined(separator: " OR ")
+  }
   /// The FTS5 expression for a typed query: every word must match the start of a word in the
   /// title or text, so "progr" finds "programming". Each word is a quoted string, so the reader's
   /// quotes, operators and asterisks are searched for, never run as query syntax. Words without

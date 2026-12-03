@@ -96,6 +96,8 @@ struct LibraryView: View {
   @State private var showImports = false
   @State private var showArchive = false
   @State private var showTrash = false
+  /// Ask Your Library (3 December 2026), in AskLibraryView.swift.
+  @State private var showAsk = false
   @ObservedObject private var search = LibrarySearch.shared
   /// Save sheet requests from widgets and controls, and the link they bring.
   @ObservedObject private var saveRequest = SaveSheetRequest.shared
@@ -132,6 +134,13 @@ struct LibraryView: View {
           #endif
           ToolbarItem(placement: .topBarTrailing) {
             Menu {
+              if state.localAI.availability.deviceSupportsModel {
+                Button {
+                  showAsk = true
+                } label: {
+                  Label("Ask Your Library", systemImage: "sparkles")
+                }
+              }
               if pendingImports > 0 {
                 Button {
                   showImports = true
@@ -168,8 +177,9 @@ struct LibraryView: View {
         .onChange(of: saveRequest.pending, initial: true) {
           guard let request = saveRequest.take() else { return }
           // Like an open request: close what covers the Library, then present.
-          let covered = state.readerRoute != nil || showSettings || showImports || showSave
-          (showSave, showSettings, showImports) = (false, false, false)
+          let covered =
+            state.readerRoute != nil || showSettings || showImports || showSave || showAsk
+          (showSave, showSettings, showImports, showAsk) = (false, false, false, false)
           state.readerRoute = nil
           if covered {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
@@ -183,20 +193,22 @@ struct LibraryView: View {
         }
         .sheet(isPresented: $showSettings) { SettingsView() }
         .sheet(isPresented: $showImports) { ImportsView() }
+        .sheet(isPresented: $showAsk) { AskLibraryView() }
         // A Siri search shows the Library's results, so whatever covers them closes.
         .onChange(of: search.request, initial: true) {
           guard search.take(.uncover) != nil else { return }
-          (showSave, showSettings, showImports) = (false, false, false)
+          (showSave, showSettings, showImports, showAsk) = (false, false, false, false)
           (showArchive, showTrash) = (false, false)
           state.readerRoute = nil
         }
         .onChange(of: state.openRequest) { _, request in
           guard let request else { return }
           state.openRequest = nil
-          let sheetOpen = showSave || showSettings || showImports
+          let sheetOpen = showSave || showSettings || showImports || showAsk
           showSave = false
           showSettings = false
           showImports = false
+          showAsk = false
           if sheetOpen {
             // Present once the sheet has finished dismissing.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { state.readerRoute = request }

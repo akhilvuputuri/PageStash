@@ -33,6 +33,8 @@ struct ArticleEntity: AppEntity {
   @Property(title: "Date Saved") var dateSaved: Date?
   /// Source, author and Archived, as Spotlight shows them under the title.
   let details: String
+  /// When it was saved, for Spotlight's `addedDate` (3 December 2026).
+  let added: Date?
 
   /// The article with its reading time and note topics from the loaded library.
   @MainActor init(_ item: ReadingItem) {
@@ -43,6 +45,7 @@ struct ArticleEntity: AppEntity {
     id = item.id
     details = [ArticleRow.source(item), item.author, item.archived ? "Archived" : nil]
       .compactMap { $0 }.joined(separator: " · ")
+    added = SpotlightSync.addedDate(item)
     title = item.title
     source = ArticleRow.source(item)
     author = item.author
@@ -82,6 +85,9 @@ extension ArticleEntity {
     attributes.publishers = source.map { [$0] }
     attributes.url = link
     attributes.textContent = excerpt
+    // Update, 3 December 2026: the saved date, which Spotlight's search tool for Apple's models
+    // (Ask Your Library on iOS 27) can filter on. Indexed from SpotlightSync v4.
+    attributes.addedDate = added
     return attributes
   }
 }
@@ -298,6 +304,7 @@ struct MarkDoneReadingIntent: AppIntent {
       OpenArticleIntent.self, WhatToReadNextIntent.self, GetReadingContextIntent.self,
       MarkDoneReadingIntent.self, ContinueReadingIntent.self, SaveLinkIntent.self,
       ListenToArticleIntent.self,
+      AskLibraryIntent.self,
     ] + ArticleActions.intentTypes
     #if compiler(>=6.4)
       if #available(iOS 27.0, *) { types.append(SearchLibraryIntent.self) }

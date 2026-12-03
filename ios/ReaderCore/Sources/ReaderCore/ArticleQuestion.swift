@@ -19,24 +19,7 @@ public enum ArticleQuestion {
   public static func relevant(_ passages: [String], question: String, budgetTokens: Int)
     -> [String]
   {
-    let terms = Set(ArticleText.keywords(question))
-    let docs = passages.map { ArticleText.keywords($0) }
-    var frequency: [String: Int] = [:]
-    for doc in docs {
-      for term in Set(doc) where terms.contains(term) { frequency[term, default: 0] += 1 }
-    }
-    let average = max(1, Double(docs.reduce(0) { $0 + $1.count }) / Double(max(1, docs.count)))
-    let n = Double(docs.count)
-    let scores = docs.map { doc -> Double in
-      var counts: [String: Int] = [:]
-      for word in doc where terms.contains(word) { counts[word, default: 0] += 1 }
-      return counts.reduce(0) { total, entry in
-        let df = Double(frequency[entry.key] ?? 0)
-        let idf = log(1 + (n - df + 0.5) / (df + 0.5))
-        let tf = Double(entry.value)
-        return total + idf * tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * Double(doc.count) / average))
-      }
-    }
+    let scores = scores(passages, question: question)
     let ranked = scores.enumerated().filter { $0.element > 0 }.sorted { $0.element > $1.element }
       .map(\.offset)
     let order = ranked.isEmpty ? Array(passages.indices) : ranked
@@ -49,6 +32,29 @@ public enum ArticleQuestion {
       used += cost
     }
     return chosen.sorted().map { passages[$0] }
+  }
+
+  /// Each passage's BM25-style score for the question (0 when no question word occurs in it).
+  /// Shared with `LibraryQuestion`, which scores passages from several articles together.
+  static func scores(_ passages: [String], question: String) -> [Double] {
+    let terms = Set(ArticleText.keywords(question))
+    let docs = passages.map { ArticleText.keywords($0) }
+    var frequency: [String: Int] = [:]
+    for doc in docs {
+      for term in Set(doc) where terms.contains(term) { frequency[term, default: 0] += 1 }
+    }
+    let average = max(1, Double(docs.reduce(0) { $0 + $1.count }) / Double(max(1, docs.count)))
+    let n = Double(docs.count)
+    return docs.map { doc -> Double in
+      var counts: [String: Int] = [:]
+      for word in doc where terms.contains(word) { counts[word, default: 0] += 1 }
+      return counts.reduce(0) { total, entry in
+        let df = Double(frequency[entry.key] ?? 0)
+        let idf = log(1 + (n - df + 0.5) / (df + 0.5))
+        let tf = Double(entry.value)
+        return total + idf * tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * Double(doc.count) / average))
+      }
+    }
   }
 
   /// The answer so far and where it is being written.

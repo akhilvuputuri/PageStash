@@ -41,6 +41,41 @@ public protocol LocalLanguageModel: Sendable {
   /// Like `respondNote`, but yields the note so far as it is generated (each element is the whole
   /// partial note, not a delta), so a sheet can fill in progressively.
   func streamNote(_ request: NoteRequest) -> AsyncThrowingStream<NoteDraft, Error>
+  /// "Ask Your Library": an answer and the numbers of the sources it used, by guided generation
+  /// (Apple's `@Generable` `GuidedCitedAnswer` in the app) in a fresh session, so citations are
+  /// structured rather than read out of prose. Each element is the whole answer so far.
+  /// `LibraryQuestion.resolve` checks the numbers against the sources supplied. Added
+  /// 3 December 2026; the default (for providers without guided generation) streams plain text
+  /// with no source numbers, which is shown as uncited.
+  func streamCitedAnswer(_ request: CitedAnswerRequest)
+    -> AsyncThrowingStream<CitedAnswerDraft, Error>
+  /// Like `streamCitedAnswer`, as one plain request (for Siri and Shortcuts, which may run in the
+  /// background, where Apple advises against streaming). The default returns the stream's last
+  /// element.
+  func respondCitedAnswer(_ request: CitedAnswerRequest) async throws -> CitedAnswerDraft
+}
+
+/// One call for a cited answer: instructions, prompt (`LibraryQuestion`) and the answer cap.
+public struct CitedAnswerRequest: Equatable, Sendable {
+  public let instructions: String
+  public let prompt: String
+  public let maxResponseTokens: Int
+  public init(instructions: String, prompt: String, maxResponseTokens: Int) {
+    self.instructions = instructions
+    self.prompt = prompt
+    self.maxResponseTokens = maxResponseTokens
+  }
+}
+
+/// A cited answer as generated, before it is checked: `sources` are the prompt's source numbers
+/// ([2] is 2). Optional because a streamed answer arrives field by field.
+public struct CitedAnswerDraft: Equatable, Sendable {
+  public var answer: String?
+  public var sources: [Int]?
+  public init(answer: String? = nil, sources: [Int]? = nil) {
+    self.answer = answer
+    self.sources = sources
+  }
 }
 
 /// The limits of the note's guided-generation schema (`GuidedNote` and `GuidedRelatedNote` in
@@ -127,6 +162,27 @@ extension LocalLanguageModel {
   public var location: ModelLocation { .onDevice }
   public var reservedTokens: Int { 0 }
   public func tokenCount(_ text: String) async -> Int? { nil }
+  public func respondCitedAnswer(_ request: CitedAnswerRequest) async throws -> CitedAnswerDraft {
+    var last = CitedAnswerDraft()
+    for try await draft in streamCitedAnswer(request) { last = draft }
+    return last
+  }
+  public func streamCitedAnswer(_ request: CitedAnswerRequest)
+    -> AsyncThrowingStream<CitedAnswerDraft, Error>
+  {
+    let text = stream(
+      instructions: request.instructions, prompt: request.prompt,
+      maxResponseTokens: request.maxResponseTokens)
+    return AsyncThrowingStream { continuation in
+      let task = Task {
+        do {
+          for try await partial in text { continuation.yield(CitedAnswerDraft(answer: partial)) }
+          continuation.finish()
+        } catch { continuation.finish(throwing: error) }
+      }
+      continuation.onTermination = { _ in task.cancel() }
+    }
+  }
 }
 
 /// Whether this device can run the local model now, and if not, why, in words a reader can act on.
