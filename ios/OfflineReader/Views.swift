@@ -9,6 +9,8 @@ struct RootView: View {
     Group { if state.session == nil { LoginView() } else { LibraryView() } }.readerTheme()
       .onOpenURL { url in
         if let id = ContinueReading.itemID(from: url) { state.open(id) }
+        // The widgets' "Save something to read".
+        if url == ContinueReading.saveLink { SaveSheetRequest.shared.show() }
       }
       .onContinueUserActivity(CSSearchableItemActionType) { activity in
         if let id = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String {
@@ -94,6 +96,9 @@ struct LibraryView: View {
   @State private var showArchive = false
   @State private var showTrash = false
   @ObservedObject private var search = LibrarySearch.shared
+  /// Save sheet requests from widgets and controls, and the link they bring.
+  @ObservedObject private var saveRequest = SaveSheetRequest.shared
+  @State private var savePrefill: SaveSheetRequest.Request?
   private var pendingImports: Int {
     state.items.filter(\.needsImportReview).count + state.sharedSaves.count
   }
@@ -154,7 +159,25 @@ struct LibraryView: View {
             transition: transition)
         }
         .navigationDestination(isPresented: $showTrash) { TrashList() }
-        .sheet(isPresented: $showSave) { SaveView() }
+        .sheet(isPresented: $showSave, onDismiss: { savePrefill = nil }) {
+          SaveView(prefill: savePrefill)
+        }
+        .onChange(of: saveRequest.pending, initial: true) {
+          guard let request = saveRequest.take() else { return }
+          // Like an open request: close what covers the Library, then present.
+          let covered = state.readerRoute != nil || showSettings || showImports || showSave
+          (showSave, showSettings, showImports) = (false, false, false)
+          state.readerRoute = nil
+          if covered {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+              savePrefill = request
+              showSave = true
+            }
+          } else {
+            savePrefill = request
+            showSave = true
+          }
+        }
         .sheet(isPresented: $showSettings) { SettingsView() }
         .sheet(isPresented: $showImports) { ImportsView() }
         // A Siri search shows the Library's results, so whatever covers them closes.
@@ -810,6 +833,11 @@ struct SaveView: View {
   @FocusState private var focused: Bool
   /// Set once the reader tries to submit or leaves the field, so the hint doesn't nag mid-typing.
   @State private var checked = false
+  /// A link and error brought by the Save Link from Clipboard control when saving it failed.
+  init(prefill: SaveSheetRequest.Request? = nil) {
+    _url = State(initialValue: prefill?.link ?? "")
+    _error = State(initialValue: prefill?.error)
+  }
   /// The link to submit: a web address with a host, as the share sheet accepts it. Nil while the
   /// field holds anything else, which keeps Save disabled.
   private var link: URL? { try? SharedLink.validate(url) }

@@ -50,12 +50,22 @@ import XCTest
       "Trashed articles are never resumed")
   }
   func testSnapshotRoundTripsThroughTheAppGroup() throws {
-    let snapshot = ContinueReading(
+    let snapshot = ReadingWidget.Snapshot(
       article: .init(id: "x", title: "Synthetic", source: "example.com", progress: 0.3),
+      upNext: [.init(id: "y", title: "Next", source: nil, progress: 0, minutes: 4)],
       updated: Date(timeIntervalSince1970: 1_000))
-    snapshot.save()
+    ContinueReading.save(snapshot)
     XCTAssertEqual(ContinueReading.load(), snapshot)
-    ContinueReading(article: nil, updated: Date()).save()
+    // The widget's Next button keeps its cursor beside the snapshot.
+    ContinueReading.cursor = ReadingWidget.advance(snapshot, cursor: nil)
+    XCTAssertEqual(ContinueReading.display().article?.id, "y")
+    ContinueReading.cursor = nil
+    ContinueReading.save(.init(article: nil, signedIn: false, updated: Date()))
     XCTAssertNil(ContinueReading.load()?.article)
+    XCTAssertEqual(ContinueReading.display().state, .signedOut)
+  }
+  func testSaveDeepLinkIsDistinctFromArticleLinks() {
+    XCTAssertNil(ContinueReading.itemID(from: ContinueReading.saveLink))
+    XCTAssertNil(ContinueReading.itemID(from: ContinueReading.appLink))
   }
 }
