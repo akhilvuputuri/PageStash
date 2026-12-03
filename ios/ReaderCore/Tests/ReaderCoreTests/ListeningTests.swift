@@ -163,4 +163,49 @@ final class ListeningTests: XCTestCase {
     XCTAssertEqual(ListeningSpeed.nearest(3), 2)
     XCTAssertEqual(ListeningSpeed.nearest(0.5), 0.8)
   }
+
+  func testElapsedStaysWithinTheSentence() {
+    let script = ListeningScript(text: text)
+    var clock = ListeningClock(script: script)
+    for index in 0..<script.count { clock.record(sentence: index, seconds: 2) }
+    XCTAssertEqual(clock.elapsed(at: 1, secondsIntoSentence: nil), 2)
+    XCTAssertEqual(clock.elapsed(at: 1, secondsIntoSentence: 0.5), 2.5)
+    // Silence before the sentence's audio (negative) or after it never moves the playhead out.
+    XCTAssertEqual(clock.elapsed(at: 1, secondsIntoSentence: -3), 2)
+    XCTAssertEqual(clock.elapsed(at: 1, secondsIntoSentence: 9), 4)
+    XCTAssertEqual(clock.elapsed(at: 1, secondsIntoSentence: .nan), 2)
+  }
+
+  func testReaderFollowsOnlyALiveListenOfItsOwnPage() {
+    let show = ListeningFollow.action(
+      page: "a", listening: "a", cue: "a", userScrolling: false, secondsSinceUserScroll: 60)
+    XCTAssertEqual(show, .show(follow: true))
+    // Stopped or finished: the player has no article, whatever cue is left.
+    XCTAssertEqual(
+      ListeningFollow.action(
+        page: "a", listening: nil, cue: "a", userScrolling: false, secondsSinceUserScroll: 60),
+      .clear)
+    // Another article is playing, or the cue is stale from another one.
+    XCTAssertEqual(
+      ListeningFollow.action(
+        page: "a", listening: "b", cue: "b", userScrolling: false, secondsSinceUserScroll: 60),
+      .clear)
+    XCTAssertEqual(
+      ListeningFollow.action(
+        page: "a", listening: "a", cue: "b", userScrolling: false, secondsSinceUserScroll: 60),
+      .clear)
+    XCTAssertEqual(
+      ListeningFollow.action(
+        page: "a", listening: "a", cue: nil, userScrolling: false, secondsSinceUserScroll: 60),
+      .clear)
+    // The reader is scrolling, or just did: highlight without moving the page.
+    XCTAssertEqual(
+      ListeningFollow.action(
+        page: "a", listening: "a", cue: "a", userScrolling: true, secondsSinceUserScroll: 60),
+      .show(follow: false))
+    XCTAssertEqual(
+      ListeningFollow.action(
+        page: "a", listening: "a", cue: "a", userScrolling: false, secondsSinceUserScroll: 2),
+      .show(follow: false))
+  }
 }

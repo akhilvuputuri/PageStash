@@ -139,6 +139,12 @@ public struct ListeningClock: Equatable, Sendable {
     (0..<min(max(0, index), weights.count)).reduce(0) { $0 + seconds(of: $1) }
   }
   public var duration: Double { time(before: weights.count) }
+  /// The playhead on the article's timeline: the sentence's start plus the time played of it,
+  /// held within the sentence. `nil` (nothing of it played yet, or paused) is its start.
+  public func elapsed(at index: Int, secondsIntoSentence: Double?) -> Double {
+    let into = secondsIntoSentence.map { $0.isFinite ? $0 : 0 } ?? 0
+    return time(before: index) + min(max(0, into), seconds(of: index))
+  }
   /// The sentence playing at a time; past the end gives the last one.
   public func sentence(at time: Double) -> Int {
     guard !weights.isEmpty else { return 0 }
@@ -159,6 +165,27 @@ public struct ListeningClock: Equatable, Sendable {
     var result = sentence(at: max(0, target))
     if seconds > 0 { result = max(result, index + 1) } else { result = min(result, index) }
     return min(max(0, result), weights.count - 1)
+  }
+}
+
+/// What the reader does with the sentence being spoken.
+public enum ListeningFollow {
+  public enum Action: Equatable {
+    /// Remove any highlight: nothing is being read from this page.
+    case clear
+    /// Highlight the sentence; scroll to it only when `follow` is set.
+    case show(follow: Bool)
+  }
+  /// Seconds after the reader's own scrolling during which listening doesn't move the page.
+  public static let pauseAfterUserScroll = 4.0
+  /// Only an article being read aloud now, on its own page, is highlighted; a stopped or finished
+  /// listen, or another article's, clears the page. Scrolling waits while the reader scrolls.
+  public static func action(
+    page: String, listening: String?, cue: String?, userScrolling: Bool,
+    secondsSinceUserScroll: Double
+  ) -> Action {
+    guard let listening, listening == page, cue == page else { return .clear }
+    return .show(follow: !userScrolling && secondsSinceUserScroll > pauseAfterUserScroll)
   }
 }
 

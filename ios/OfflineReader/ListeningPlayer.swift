@@ -14,7 +14,9 @@ import SwiftUI
 /// Speech is synthesised a few sentences ahead with `AVSpeechSynthesizer.write` and played through
 /// an `AVAudioEngine` player under a `.playback` audio session, rather than with `speak()`, which
 /// is reported to stall when the iPhone locks. Speed is applied by a time-pitch unit, so changing it
-/// is immediate and times stay on the article's own (1×) timeline. Playback continues when the
+/// is immediate and times stay on the article's own (1×) timeline. Pausing, an interruption or an
+/// engine change discards what was scheduled, and playing again restarts the current sentence, so
+/// a stopped engine can never skip sentences or end the article early. Playback continues when the
 /// reader closes or the app goes to the background; the Library shows a Now Listening row.
 /// Decision logic (sentences, positions, times, skips, voice choice) is in ReaderCore.
 @MainActor final class ListeningPlayer: ObservableObject {
@@ -28,14 +30,13 @@ import SwiftUI
     let language: String?
   }
   enum Status { case idle, playing, paused }
-  /// What the reader shows: the sentence being spoken, or the end of the article.
+  /// The sentence being spoken, for the reader to highlight. Cleared when listening stops.
   struct Cue: Equatable {
     let url: URL
     let index: Int
     let key: String
     /// Where the sentence starts in the text (0 to 1), to search the page near it first.
     let hint: Double
-    let finished: Bool
   }
   enum ListenError: Error, CustomLocalizedStringResourceConvertible {
     case notDownloaded, noText, audioUnavailable
@@ -56,22 +57,27 @@ import SwiftUI
   @Published private(set) var speed: Float
   @Published private(set) var voice: ListeningVoice?
   @Published private(set) var installedVoices: [ListeningVoice] = []
+  /// Why playback stopped by itself (audio output failed), for the controls to show.
+  @Published var notice: String?
   private(set) var script = ListeningScript(text: "")
   private var clock = ListeningClock(script: ListeningScript(text: ""))
 
-  private let engine = AVAudioEngine()
-  private let node = AVAudioPlayerNode()
-  private let timePitch = AVAudioUnitTimePitch()
+  /// Rebuilt after a media-services reset, which invalidates every audio object.
+  private var engine = AVAudioEngine()
+  private var node = AVAudioPlayerNode()
+  private var timePitch = AVAudioUnitTimePitch()
   private var connectedFormat: AVAudioFormat?
   private let synthesizer = AVSpeechSynthesizer()
-  /// Bumped by every seek and stop; callbacks from older synthesis or playback are ignored.
+  private let speechDelegate = SpeechDelegate()
+  /// Bumped by every seek, pause and stop; callbacks from older synthesis or playback are ignored.
   private var generation = 0
   private var nextToSynthesize = 0
   private var synthesizing = false
-  /// Frames of sentences finished since the player node last started, to place the playhead.
-  private var framesBefore: AVAudioFramePosition = 0
-  private var sentenceFrames: [Int: AVAudioFramePosition] = [:]
-  private var pausedElapsed: Double?
+  /// Sentences whose audio is scheduled on the player node since it was last stopped.
+  private var scheduled: Set<Int> = []
+  /// The node's sample time when the current sentence's audio began, once it has. The node only
+  /// starts with audio scheduled, but can run dry while a sentence is still being synthesised.
+  private var startSample: AVAudioFramePosition?
   private var interruptedWhilePlaying = false
   private var nowPlaying: NowPlayingBridge?
   private var observers: [NSObjectProtocol] = []
@@ -81,9 +87,8 @@ import SwiftUI
   private init() {
     let saved = UserDefaults.standard.float(forKey: "listenSpeed")
     speed = saved > 0 ? ListeningSpeed.nearest(saved) : 1
-    timePitch.rate = speed
-    engine.attach(node)
-    engine.attach(timePitch)
+    buildEngine()
+    synthesizer.delegate = speechDelegate
     refreshVoices()
     let center = NotificationCenter.default
     func observe(_ name: Notification.Name, _ action: @escaping @MainActor (Notification) -> Void) {
@@ -94,8 +99,10 @@ import SwiftUI
     }
     observe(AVAudioSession.interruptionNotification) { [weak self] in self?.interrupted($0) }
     observe(AVAudioSession.routeChangeNotification) { [weak self] in self?.routeChanged($0) }
-    observe(AVAudioSession.mediaServicesWereResetNotification) { [weak self] _ in self?.stop() }
-    observe(.AVAudioEngineConfigurationChange) { [weak self] _ in self?.engineChanged() }
+    observe(AVAudioSession.mediaServicesWereResetNotification) { [weak self] _ in
+      self?.mediaServicesReset()
+    }
+    observe(.AVAudioEngineConfigurationChange) { [weak self] in self?.engineChanged($0) }
     observe(AVSpeechSynthesizer.availableVoicesDidChangeNotification) { [weak self] _ in
       self?.refreshVoices()
     }
@@ -142,35 +149,35 @@ import SwiftUI
     teardown()
   }
   private func teardown() {
-    generation += 1
-    synthesizer.stopSpeaking(at: .immediate)
-    synthesizing = false
-    node.stop()
+    halt()
     engine.stop()
     nowPlaying?.end()
     nowPlaying = nil
     article = nil
+    cue = nil
     status = .idle
-    pausedElapsed = nil
     interruptedWhilePlaying = false
     try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
   }
+  /// Pauses at the current sentence; playing again starts it from its beginning.
   func pause() {
     guard status == .playing else { return }
-    pausedElapsed = elapsed
-    node.pause()
-    engine.pause()
     status = .paused
+    halt()
+    engine.pause()
     recordPosition()
     updateNowPlaying()
   }
   func resume() {
-    guard article != nil, status != .playing, activateSession() else { return }
+    guard article != nil, status != .playing else { return }
+    guard activateSession() else {
+      notice = String(localized: ListenError.audioUnavailable.localizedStringResource)
+      return
+    }
     status = .playing
     interruptedWhilePlaying = false
-    startOutput()
-    pausedElapsed = nil
-    updateNowPlaying()
+    notice = nil
+    seek(to: index)
   }
   func togglePlayback() { status == .playing ? pause() : resume() }
 
@@ -239,13 +246,16 @@ import SwiftUI
 
   /// Seconds into the article on its 1× timeline.
   var elapsed: Double {
-    if let pausedElapsed { return pausedElapsed }
-    let start = clock.time(before: index)
-    guard status == .playing, let now = node.lastRenderTime,
+    var into: Double?
+    if status == .playing, let start = startSample, let now = node.lastRenderTime,
       let time = node.playerTime(forNodeTime: now), time.sampleRate > 0
-    else { return start }
-    let into = Double(time.sampleTime - framesBefore) / time.sampleRate
-    return start + min(max(0, into), clock.seconds(of: index))
+    {
+      into = Double(time.sampleTime - start) / time.sampleRate
+    }
+    return clock.elapsed(at: index, secondsIntoSentence: into)
+  }
+  private var nodeSampleTime: AVAudioFramePosition? {
+    node.lastRenderTime.flatMap { node.playerTime(forNodeTime: $0) }?.sampleTime
   }
   var duration: Double { clock.duration }
 
@@ -253,30 +263,40 @@ import SwiftUI
 
   private func seek(to target: Int) {
     guard article != nil, !script.isEmpty else { return }
+    halt()
+    index = min(max(0, target), script.count - 1)
+    nextToSynthesize = index
+    publishCue()
+    recordPosition()
+    if status == .playing { fill() }
+    updateNowPlaying()
+  }
+  /// Drops everything in flight: synthesis, scheduled audio and their callbacks.
+  private func halt() {
     generation += 1
     synthesizer.stopSpeaking(at: .immediate)
     synthesizing = false
     node.stop()
-    framesBefore = 0
-    sentenceFrames = [:]
-    index = min(max(0, target), script.count - 1)
-    nextToSynthesize = index
-    if status == .paused { pausedElapsed = clock.time(before: index) }
-    publishCue()
-    recordPosition()
-    if status == .playing { startOutput() }
-    fill()
-    updateNowPlaying()
+    scheduled = []
+    startSample = nil
   }
-  private func startOutput() {
-    guard connectedFormat != nil else { return }  // starts with the first buffer
-    if !engine.isRunning {
-      do { try engine.start() } catch { return }
+  /// Starts output once audio is scheduled. A failed start pauses and says so rather than
+  /// showing playback with no sound.
+  @discardableResult private func startOutput() -> Bool {
+    do {
+      if !engine.isRunning { try engine.start() }
+    } catch {
+      status = .paused
+      halt()
+      notice = String(localized: ListenError.audioUnavailable.localizedStringResource)
+      updateNowPlaying()
+      return false
     }
-    node.play()
+    if !node.isPlaying { node.play() }
+    return true
   }
   private func fill() {
-    guard !synthesizing, nextToSynthesize < script.count,
+    guard status == .playing, !synthesizing, nextToSynthesize < script.count,
       nextToSynthesize - index < Self.lookahead
     else { return }
     synthesize(nextToSynthesize)
@@ -288,25 +308,27 @@ import SwiftUI
     utterance.voice =
       voice.flatMap { AVSpeechSynthesisVoice(identifier: $0.id) }
       ?? AVSpeechSynthesisVoice(language: article?.language)
-    let collector = BufferCollector()
-    synthesizer.write(utterance) { [weak self] buffer in
+    let collector = BufferCollector { [weak self] buffers in
+      DispatchQueue.main.async {
+        MainActor.assumeIsolated { self?.synthesized(sentence, buffers, generation: current) }
+      }
+    }
+    // The end comes from an empty buffer or from the delegate's didFinish, whichever is first.
+    let delegate = speechDelegate
+    delegate.register(utterance, collector)
+    synthesizer.write(utterance) { buffer in
       guard let pcm = buffer as? AVAudioPCMBuffer else { return }
       if pcm.frameLength > 0 {
         collector.append(pcm)
-        return
-      }
-      // An empty buffer ends the utterance.
-      let buffers = collector.buffers
-      DispatchQueue.main.async {
-        MainActor.assumeIsolated {
-          self?.synthesized(sentence, buffers, generation: current)
-        }
+      } else {
+        collector.finish()
+        delegate.forget(utterance)
       }
     }
   }
   private func synthesized(_ sentence: Int, _ buffers: [AVAudioPCMBuffer], generation current: Int)
   {
-    guard current == generation, article != nil else { return }
+    guard current == generation, article != nil, status == .playing else { return }
     synthesizing = false
     nextToSynthesize = sentence + 1
     let format = buffers.first?.format ?? connectedFormat ?? BufferCollector.fallbackFormat
@@ -322,7 +344,6 @@ import SwiftUI
       silence.frameLength = silence.frameCapacity
       list = [silence]
     }
-    sentenceFrames[sentence] = list.reduce(0) { $0 + AVAudioFramePosition($1.frameLength) }
     for (position, buffer) in list.enumerated() {
       if position == list.count - 1 {
         node.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
@@ -334,19 +355,22 @@ import SwiftUI
         node.scheduleBuffer(buffer)
       }
     }
-    // Connecting a new format stops the engine, so check both.
-    if status == .playing && (!engine.isRunning || !node.isPlaying) { startOutput() }
+    scheduled.insert(sentence)
+    guard startOutput() else { return }
+    // The current sentence's audio starts now: at once after a seek, or late if synthesis lagged.
+    if sentence == index && startSample == nil { startSample = nodeSampleTime ?? 0 }
     fill()
     if sentence == index { updateNowPlaying() }
   }
   private func played(_ sentence: Int, generation current: Int) {
-    guard current == generation, article != nil else { return }
-    framesBefore += sentenceFrames[sentence] ?? 0
+    // Completions after a pause, seek or stop belong to discarded audio.
+    guard current == generation, article != nil, status == .playing else { return }
     guard sentence + 1 < script.count else {
       finish()
       return
     }
     index = sentence + 1
+    startSample = scheduled.contains(index) ? (nodeSampleTime ?? 0) : nil
     publishCue()
     recordPosition()
     updateNowPlaying()
@@ -355,7 +379,6 @@ import SwiftUI
   /// The end of the article: progress is complete, as when scrolling to the end; it isn't archived.
   private func finish() {
     guard let article else { return }
-    cue = Cue(url: article.url, index: script.count, key: "", hint: 1, finished: true)
     let state = AppState.shared
     try? state.store?.recordReadingPosition(article.id, 1)
     teardown()
@@ -373,7 +396,7 @@ import SwiftUI
     guard let article, script.sentences.indices.contains(index) else { return }
     cue = Cue(
       url: article.url, index: index, key: script.sentences[index].key,
-      hint: script.fraction(before: index), finished: false)
+      hint: script.fraction(before: index))
   }
   /// Saves where listening reached as the reading position, unless the reader is showing the
   /// article on screen: then its own scroll position, which follows the spoken sentence, is saved.
@@ -423,10 +446,25 @@ import SwiftUI
     // Headphones unplugged or disconnected: pause rather than play out loud.
     pause()
   }
-  private func engineChanged() {
-    // The engine stops itself when its configuration changes (a new output, for example).
-    guard status == .playing else { return }
-    startOutput()
+  private func engineChanged(_ note: Notification) {
+    // The engine stops itself when its configuration changes (a new output, for example), which
+    // may drop scheduled audio: start the current sentence again.
+    guard note.object as? AVAudioEngine === engine, status == .playing else { return }
+    seek(to: index)
+  }
+  private func buildEngine() {
+    engine = AVAudioEngine()
+    node = AVAudioPlayerNode()
+    timePitch = AVAudioUnitTimePitch()
+    timePitch.rate = speed
+    engine.attach(node)
+    engine.attach(timePitch)
+    connectedFormat = nil
+  }
+  private func mediaServicesReset() {
+    // Every audio object is invalid after a reset: stop, and play later with new ones.
+    stop()
+    buildEngine()
   }
 
   // MARK: Now Playing
@@ -448,25 +486,67 @@ import SwiftUI
   }
 }
 
-/// Collects one utterance's buffers, as standard 32-bit float so the engine can play them.
+/// Collects one utterance's buffers, as standard 32-bit float so the engine can play them, and
+/// hands them over once, at the end of the utterance. Called from the synthesizer's queue.
 private final class BufferCollector: @unchecked Sendable {
   static let fallbackFormat = AVAudioFormat(standardFormatWithSampleRate: 22_050, channels: 1)!
-  private(set) var buffers: [AVAudioPCMBuffer] = []
+  private let lock = NSLock()
+  private var buffers: [AVAudioPCMBuffer] = []
+  private var done = false
   private var converter: AVAudioConverter?
+  private let deliver: ([AVAudioPCMBuffer]) -> Void
+  init(deliver: @escaping ([AVAudioPCMBuffer]) -> Void) { self.deliver = deliver }
   func append(_ buffer: AVAudioPCMBuffer) {
     let source = buffer.format
-    if source.commonFormat == .pcmFormatFloat32 && !source.isInterleaved {
-      buffers.append(buffer)
-      return
-    }
-    guard
-      let target = AVAudioFormat(
+    var converted: AVAudioPCMBuffer? = buffer
+    if source.commonFormat != .pcmFormatFloat32 || source.isInterleaved {
+      converted = nil
+      if let target = AVAudioFormat(
         standardFormatWithSampleRate: source.sampleRate, channels: source.channelCount),
-      let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: buffer.frameLength)
-    else { return }
-    if converter?.inputFormat != source { converter = AVAudioConverter(from: source, to: target) }
-    guard let converter, (try? converter.convert(to: output, from: buffer)) != nil else { return }
-    buffers.append(output)
+        let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: buffer.frameLength)
+      {
+        if converter?.inputFormat != source {
+          converter = AVAudioConverter(from: source, to: target)
+        }
+        if let converter, (try? converter.convert(to: output, from: buffer)) != nil {
+          converted = output
+        }
+      }
+    }
+    guard let converted else { return }
+    lock.withLock { if !done { buffers.append(converted) } }
+  }
+  /// The utterance ended: deliver what was collected, the first time only.
+  func finish() {
+    let collected: [AVAudioPCMBuffer]? = lock.withLock {
+      guard !done else { return nil }
+      done = true
+      defer { buffers = [] }
+      return buffers
+    }
+    if let collected { deliver(collected) }
+  }
+  func cancel() { lock.withLock { done = true; buffers = [] } }
+}
+
+/// Ends an utterance from the synthesizer's delegate too, so a missing empty buffer can't leave
+/// synthesis waiting.
+private final class SpeechDelegate: NSObject, AVSpeechSynthesizerDelegate, @unchecked Sendable {
+  private let lock = NSLock()
+  private var pending: [ObjectIdentifier: (AVSpeechUtterance, BufferCollector)] = [:]
+  func register(_ utterance: AVSpeechUtterance, _ collector: BufferCollector) {
+    lock.withLock { pending[ObjectIdentifier(utterance)] = (utterance, collector) }
+  }
+  @discardableResult func forget(_ utterance: AVSpeechUtterance) -> BufferCollector? {
+    lock.withLock { pending.removeValue(forKey: ObjectIdentifier(utterance))?.1 }
+  }
+  func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance)
+  {
+    forget(utterance)?.finish()
+  }
+  func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance)
+  {
+    forget(utterance)?.cancel()
   }
 }
 

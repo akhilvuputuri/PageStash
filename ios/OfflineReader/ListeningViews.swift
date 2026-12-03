@@ -91,6 +91,15 @@ struct ListeningControls: View {
       .background(.thickMaterial, in: .capsule)
       .padding(.horizontal).padding(.bottom, 8)
       .sheet(isPresented: $showVoices) { ListeningVoiceSheet() }
+      .alert(
+        "Listening Paused",
+        isPresented: Binding(
+          get: { player.notice != nil }, set: { if !$0 { player.notice = nil } })
+      ) {
+        Button("OK", role: .cancel) {}
+      } message: {
+        Text(player.notice ?? "")
+      }
       .transition(.move(edge: .bottom).combined(with: .opacity))
     }
   }
@@ -219,11 +228,9 @@ extension ArticleWebView.Coordinator {
       (() => {
       const p = \(json);
       const body = document.body; if (!body) return null;
-      const root = document.documentElement;
       const highlights = window.CSS && CSS.highlights && window.Highlight ? CSS.highlights : null;
       const clear = () => { if (highlights) highlights.delete('reader-listening'); };
       if (p.mode === 'clear') { clear(); return null; }
-      if (p.mode === 'end') { clear(); window.scrollTo(0, root.scrollHeight); return null; }
       const K = Symbol.for('OfflineReader.listening');
       let m = window[K];
       if (!m || !m.nodes.length || !m.nodes[0].isConnected) {
@@ -276,23 +283,21 @@ extension ArticleWebView.Coordinator {
       }
   }
   /// Highlights the spoken sentence and scrolls to it, unless the reader scrolled a moment ago.
+  /// Anything but a live listen of this page clears the highlight.
   func showListeningCue(_ web: WKWebView) {
     guard !restoring, !web.isLoading, let loaded else { return }
-    guard let cue = ListeningPlayer.shared.cue,
-      cue.url.standardizedFileURL == loaded.standardizedFileURL
-    else {
+    let player = ListeningPlayer.shared
+    let scroll = web.scrollView
+    let action = ListeningFollow.action(
+      page: loaded.standardizedFileURL.absoluteString,
+      listening: player.article?.url.standardizedFileURL.absoluteString,
+      cue: player.cue?.url.standardizedFileURL.absoluteString,
+      userScrolling: scroll.isTracking || scroll.isDragging || scroll.isDecelerating,
+      secondsSinceUserScroll: Date().timeIntervalSince(lastUserScroll))
+    guard case .show(let follow) = action, let cue = player.cue else {
       web.evaluateJavaScript(Self.listeningScript(["mode": "clear"]))
       return
     }
-    if cue.finished {
-      // Finished: show the end, where Done Reading is.
-      web.evaluateJavaScript(Self.listeningScript(["mode": "end"]))
-      return
-    }
-    let scroll = web.scrollView
-    let follow =
-      !(scroll.isTracking || scroll.isDragging || scroll.isDecelerating)
-      && Date().timeIntervalSince(lastUserScroll) > 4
     web.evaluateJavaScript(
       Self.listeningScript([
         "mode": "show", "key": cue.key, "hint": cue.hint, "follow": follow,
