@@ -136,7 +136,7 @@ import SwiftUI
       items = try store?.items() ?? []
       readingUndo = try store?.readingUndo()
       wordCounts = try store?.wordCounts() ?? [:]
-      SystemIntegration.update(items: items) { item in
+      SystemIntegration.update(items: items, store: store, words: wordCounts) { item in
         (try? self.store?.readingPosition(item.id)) ?? item.progress
       }
       openPendingItem()
@@ -758,6 +758,8 @@ struct ReaderRoute: Identifiable, Equatable {
         if value != .active { state.localAI.setForeground(false) }
         if value == .background {
           state.scheduleRefresh()
+          // The reader may be open: its article and position reach the widgets now.
+          SystemIntegration.refreshWidgets()
         }
       }
     }

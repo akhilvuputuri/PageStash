@@ -44,18 +44,35 @@ import WidgetKit
   static func didOpen(_ id: String) {
     UserDefaults.standard.set(id, forKey: lastOpenedKey)
     ArticleDonation.opened(id)
+    // Opening an article in the app brings the widget back to what is being read, even when it is
+    // the same article the widget's Next moved away from.
+    if ContinueReading.cursor != nil {
+      ContinueReading.cursor = nil
+      reloadWidgets()
+    }
   }
 
-  static func update(items: [ReadingItem], position: (ReadingItem) -> Double) {
+  /// Unfinished Library articles ranked for reading next (`LibraryQueries.upNext`), including the
+  /// one open in the reader, as the widgets list them.
+  static func upNext(_ items: [ReadingItem], excluding: String? = nil, store: LocalStore?)
+    -> [ReadingItem]
+  {
+    LibraryQueries.upNext(
+      items, excluding: excluding,
+      downloaded: { (try? store?.readerURL($0.id)) != nil },
+      position: { (try? store?.readingPosition($0.id)) ?? $0.progress })
+  }
+
+  /// Called from `AppState.reload`, also while `AppState.shared` is still being created, so it
+  /// takes the store and word counts instead of reading them from `AppState.shared`.
+  static func update(
+    items: [ReadingItem], store: LocalStore?, words: [String: Int],
+    position: (ReadingItem) -> Double
+  ) {
     let next = continueItem(items)
-    let article = next.map {
-      ContinueReading.Article(
-        id: $0.id, title: $0.title, source: ArticleRow.source($0), progress: position($0))
-    }
-    if ContinueReading.load()?.article != article {
-      ContinueReading(article: article, updated: Date()).save()
-      WidgetCenter.shared.reloadTimelines(ofKind: ContinueReading.widgetKind)
-    }
+    // Update, 3 December 2026: the widgets show Up Next too (when nothing is in progress, in the
+    // Up Next list and behind the widget's Next button), so the snapshot carries it.
+    writeSnapshot(items, next: next, store: store, words: words, position: position)
     // Reloads are frequent (every download); only touch the quick action when it changes.
     let shortcut = next.map { "\($0.id)\u{1}\($0.title)" }
     if shortcut != shortcutID {
@@ -175,11 +192,42 @@ import WidgetKit
       UserDefaults.standard.removeObject(forKey: key)
     }
     CSSearchableIndex.default().deleteSearchableItems(withDomainIdentifiers: [spotlightDomain])
-    ContinueReading(article: nil, updated: Date()).save()
-    WidgetCenter.shared.reloadTimelines(ofKind: ContinueReading.widgetKind)
+    ContinueReading.save(.init(article: nil, signedIn: false, updated: Date()))
+    ContinueReading.cursor = nil
+    reloadWidgets()
     UIApplication.shared.shortcutItems = []
     UserDefaults.standard.removeObject(forKey: lastOpenedKey)
     ArticleDonation.clear()
+  }
+  /// Rewrites the widget snapshot from the loaded library and the positions stored now, for when
+  /// the app leaves the screen with an article open (the reader saves positions as it scrolls,
+  /// but the library reloads only when the reader closes).
+  static func refreshWidgets() {
+    let state = AppState.shared
+    guard state.session != nil, let store = state.store else { return }
+    writeSnapshot(
+      state.items, next: continueItem(state.items), store: store, words: state.wordCounts
+    ) {
+      (try? store.readingPosition($0.id)) ?? $0.progress
+    }
+  }
+  /// Writes the widgets' snapshot and reloads them, only when what they show changed.
+  private static func writeSnapshot(
+    _ items: [ReadingItem], next: ReadingItem?, store: LocalStore?, words: [String: Int],
+    position: (ReadingItem) -> Double
+  ) {
+    let snapshot = ReadingWidget.snapshot(
+      current: next, upNext: upNext(items, excluding: next?.id, store: store),
+      source: ArticleRow.source, position: position, words: words)
+    if !snapshot.sameContent(as: ContinueReading.load()) {
+      ContinueReading.save(snapshot)
+      reloadWidgets()
+    }
+  }
+  /// The Continue Reading and Up Next widgets. Control Center controls show no library state, so
+  /// they need no reload.
+  private static func reloadWidgets() {
+    for kind in ContinueReading.kinds { WidgetCenter.shared.reloadTimelines(ofKind: kind) }
   }
   @discardableResult static func handle(_ shortcut: UIApplicationShortcutItem) -> Bool {
     guard shortcut.type == continueAction, let id = shortcut.userInfo?["id"] as? String else {
