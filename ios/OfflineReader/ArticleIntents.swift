@@ -276,6 +276,7 @@ struct MarkDoneReadingIntent: AppIntent {
     var types: [any AppIntent.Type] = [
       OpenArticleIntent.self, WhatToReadNextIntent.self, GetReadingContextIntent.self,
       MarkDoneReadingIntent.self, ContinueReadingIntent.self, SaveLinkIntent.self,
+      ListenToArticleIntent.self,
     ]
     #if compiler(>=6.4)
       if #available(iOS 27.0, *) { types.append(SearchLibraryIntent.self) }
