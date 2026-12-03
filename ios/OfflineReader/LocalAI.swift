@@ -8,13 +8,17 @@ import ReaderCore
 /// handles one request at a time, so there is one job: an explicit request (the sheet) takes over
 /// from quiet pre-generation, which is bounded, runs one article at a time, pauses while a
 /// Reading Context sheet is open or the app is in the background, and skips Low Power Mode and
-/// preview mode.
+/// preview mode. Unattended runs (`BackgroundNotes`: while charging, and Prepare for Offline) use
+/// the same one job, as quiet work that continues in the background (update, 3 December 2026).
 /// Work happens off the main thread; this class only coordinates, so reading never waits on it.
 @MainActor final class LocalAI: ObservableObject {
   struct Job: Equatable {
     let itemID: String
     var quiet: Bool
     var progress: LocalReadingContext.Progress?
+    /// Written by an unattended run (charging, Prepare for Offline), which keeps going when the app
+    /// leaves the foreground.
+    var unattended = false
     /// The note so far while its final call streams, so the sheet fills in as it's written.
     var partial: ReadingContext?
   }
@@ -50,6 +54,10 @@ import ReaderCore
   private var thermalObserver: NSObjectProtocol?
   private var cloud: (any LocalLanguageModel)?
   private var cloudResolved = false
+  /// Articles (by item and content version) that quiet or unattended work left for the private
+  /// cloud, kept across launches so charging runs aren't requested for them.
+  private static let leftForCloudKey = "notesLeftForPrivateCloud"
+  private var leftForCloud = Set(UserDefaults.standard.stringArray(forKey: leftForCloudKey) ?? [])
 
   init(model: any LocalLanguageModel = LocalModels.current()) {
     self.model = model
@@ -101,6 +109,16 @@ import ReaderCore
   func refreshPrivateCloudStatus() async {
     let status = await LocalModels.privateCloudStatus()
     if status != privateCloudStatus { privateCloudStatus = status }
+  }
+
+  /// Whether quiet work left this article for the private cloud, which is still allowed, so an
+  /// unattended run wouldn't write it.
+  func isLeftForPrivateCloud(_ item: ReadingItem) -> Bool {
+    allowsPrivateCloud && leftForCloud.contains(Self.key(item))
+  }
+  private func rememberLeftForPrivateCloud(_ item: ReadingItem) {
+    guard leftForCloud.insert(Self.key(item)).inserted else { return }
+    UserDefaults.standard.set(Array(leftForCloud), forKey: Self.leftForCloudKey)
   }
 
   // MARK: Explicit
@@ -198,7 +216,7 @@ import ReaderCore
       pump()
     } else {
       queue.removeAll()
-      cancelQuiet()
+      if let job, job.quiet, !job.unattended { task?.cancel() }
     }
   }
   /// A Reading Context sheet is open: quiet work for other articles waits, so questions and
@@ -224,6 +242,8 @@ import ReaderCore
     queue.removeAll()
     attempted.removeAll()
     failures.removeAll()
+    leftForCloud.removeAll()
+    UserDefaults.standard.removeObject(forKey: Self.leftForCloudKey)
     task?.cancel()
   }
 
@@ -258,6 +278,10 @@ import ReaderCore
           // Paused; it may be tried again on a later visit.
           attempted.remove(Self.key(item))
         } catch is LeftForPrivateCloud {
+          rememberLeftForPrivateCloud(item)
+        } catch where NoteBackfill.disposition(of: error) != .failed {
+          // Rate limited, busy or unavailable: not this article's fault; try it on a later visit.
+          attempted.remove(Self.key(item))
         } catch {
           failures[Self.key(item)] = error.localizedDescription
         }
@@ -269,6 +293,51 @@ import ReaderCore
       return
     }
   }
+  // MARK: Unattended (charging and Prepare for Offline)
+
+  /// Whether an unattended note may start now (`NoteBackfill.run`). It shares the one job with
+  /// everything else: it waits while the model is busy and stops for Low Power Mode, heat or an
+  /// unavailable model, like quiet work.
+  func unattendedGate() -> NoteBackfill.Gate {
+    guard allowsBackground else { return .stop(.turnedOff) }
+    if ProcessInfo.processInfo.isLowPowerModeEnabled { return .stop(.lowPower) }
+    if Self.tooHot { return .stop(.tooHot) }
+    refreshAvailability()
+    guard isAvailable else { return .stop(.modelUnavailable) }
+    return holds == 0 && job == nil && task == nil ? .go : .wait
+  }
+  /// Writes one article's note as the one job, with plain requests (never streamed, never on the
+  /// private cloud), and saves it when complete. Returns false when it passed over the article
+  /// (a note exists now, or a long one is left for the private cloud). Throws
+  /// `NoteBackfill.ModelBusy` if other work holds the model. Cancelling the caller cancels the job
+  /// at once; a cancelled job saves nothing.
+  func writeUnattended(_ item: ReadingItem) async throws -> Bool {
+    guard holds == 0, job == nil, task == nil else { throw NoteBackfill.ModelBusy() }
+    guard let store = state?.store, !store.hasReadingContext(item) else { return false }
+    let task = start(item, quiet: true, unattended: true)
+    defer {
+      finish(task)
+      pump()
+    }
+    do {
+      _ = try await withTaskCancellationHandler {
+        try await task.value
+      } onCancel: {
+        task.cancel()
+      }
+      return true
+    } catch is LeftForPrivateCloud {
+      rememberLeftForPrivateCloud(item)
+      return false
+    } catch {
+      if NoteBackfill.disposition(of: error) == .failed {
+        attempted.insert(Self.key(item))
+        failures[Self.key(item)] = error.localizedDescription
+      }
+      throw error
+    }
+  }
+
   private func cancelQuiet() {
     if let job, job.quiet { task?.cancel() }
   }
@@ -276,12 +345,14 @@ import ReaderCore
   /// Starts a note's model work and marks the job at once, before any await, so only one runs.
   /// Explicit work may use the private cloud (per `PrivateCloudPolicy`); quiet work never does,
   /// and leaves long articles for it when the reader allowed it and it's available.
-  private func start(_ item: ReadingItem, quiet: Bool) -> Task<ReadingContext, Error> {
+  private func start(_ item: ReadingItem, quiet: Bool, unattended: Bool = false)
+    -> Task<ReadingContext, Error>
+  {
     let model = self.model
     let store = state?.store
     let items = state?.items ?? []
     let id = item.id
-    job = Job(itemID: id, quiet: quiet)
+    job = Job(itemID: id, quiet: quiet, unattended: unattended)
     // LocalAI lives as long as the app, so strong references to it are fine.
     let task = Task(priority: quiet ? .utility : .userInitiated) { () throws -> ReadingContext in
       do {

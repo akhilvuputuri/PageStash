@@ -731,6 +731,7 @@ import SwiftUI
       Task { @MainActor in AppState.shared.backgroundRefresh(task) }
     }
     BackgroundDiagnostics.shared.record("registered", fields: ["registrationAccepted": registered])
+    BackgroundNotes.registerCharging()
     BackgroundDiagnostics.snapshot()
     _ = AppState.shared
     return true
@@ -775,6 +776,7 @@ struct ReaderRoute: Identifiable, Equatable {
         if value != .active { state.localAI.setForeground(false) }
         if value == .background {
           state.scheduleRefresh()
+          BackgroundNotes.shared.schedule()
           // The reader may be open: its article and position reach the widgets now.
           SystemIntegration.refreshWidgets()
         }

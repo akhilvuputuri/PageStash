@@ -335,7 +335,8 @@ struct UnavailableModel: LocalLanguageModel {
         case .guardrailViolation: return LocalModelError.guardrail
         case .unsupportedLanguageOrLocale: return LocalModelError.unsupportedLanguage
         case .assetsUnavailable: return LocalModelError.unavailable(.modelNotReady)
-        case .rateLimited, .concurrentRequests: return LocalModelError.busy
+        case .rateLimited: return LocalModelError.rateLimited
+        case .concurrentRequests: return LocalModelError.busy
         case .refusal: return LocalModelError.refused
         // Guided generation produced something that doesn't fit the note's schema.
         // On iOS 26 this is also how an answer cut off at the cap is reported.
@@ -357,7 +358,7 @@ struct UnavailableModel: LocalLanguageModel {
           case .refusal: return .refused
           // Private Cloud Compute has reported its daily limit as rate limiting too; either way
           // the caller falls back to the device.
-          case .rateLimited: return .busy
+          case .rateLimited: return .rateLimited
           case .timeout: return .offline
           default: return .failed
           }

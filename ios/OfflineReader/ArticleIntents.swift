@@ -23,12 +23,25 @@ struct ArticleEntity: AppEntity {
   @Property(title: "Author") var author: String?
   @Property(title: "Link") var link: URL?
   @Property(title: "Done Reading") var isFinished: Bool
+  // Update, 3 December 2026: more properties for Shortcuts filters ("Find Articles where Reading
+  // Time is at most 10 and Topics contains …") and Get Details. See ArticleActionsIntents.swift.
+  @Property(title: "Reading Time (Minutes)") var readingMinutes: Int?
+  @Property(title: "Percent Read") var percentRead: Int
+  @Property(title: "Archived") var isArchived: Bool
+  @Property(title: "Collections") var collections: [String]
+  @Property(title: "Topics") var topics: [String]
+  @Property(title: "Date Saved") var dateSaved: Date?
   /// Source, author and Archived, as Spotlight shows them under the title.
   let details: String
   /// When it was saved, for Spotlight's `addedDate` (3 December 2026).
   let added: Date?
 
-  init(_ item: ReadingItem) {
+  /// The article with its reading time and note topics from the loaded library.
+  @MainActor init(_ item: ReadingItem) {
+    let state = AppState.shared
+    self.init(item, words: state.wordCounts[item.id], topics: state.notes[item.id]?.topics ?? [])
+  }
+  init(_ item: ReadingItem, words: Int?, topics: [String]) {
     id = item.id
     details = [ArticleRow.source(item), item.author, item.archived ? "Archived" : nil]
       .compactMap { $0 }.joined(separator: " · ")
@@ -37,7 +50,13 @@ struct ArticleEntity: AppEntity {
     source = ArticleRow.source(item)
     author = item.author
     link = item.sourceUrl.flatMap(URL.init(string:))
-    isFinished = item.progress >= 1 && item.archived
+    isFinished = ArticleFilters.isDone(item)
+    readingMinutes = ArticleFilters.Facts(words: words).minutes
+    percentRead = Int((min(1, max(0, item.progress.isFinite ? item.progress : 0)) * 100).rounded())
+    isArchived = item.archived
+    collections = item.collections
+    self.topics = topics
+    dateSaved = ArticleFilters.savedDate(item.capturedAt)
   }
   var displayRepresentation: DisplayRepresentation {
     DisplayRepresentation(
@@ -214,6 +233,8 @@ struct MarkDoneReadingIntent: AppIntent {
     guard AppState.shared.finishReading(item.id) else {
       throw ArticleIntentError.notFinished(AppState.shared.message)
     }
+    // Update, 3 December 2026: Undo where Shortcuts or Siri offers it (iOS 26).
+    registerUndo(item)
     // Like the in-app action, close the reader if it shows this article.
     if AppState.shared.readerRoute?.id == item.id { AppState.shared.readerRoute = nil }
     return .result(dialog: "Done. “\(item.title)” is in Archive. You can undo it in the Library.")
@@ -284,7 +305,7 @@ struct MarkDoneReadingIntent: AppIntent {
       MarkDoneReadingIntent.self, ContinueReadingIntent.self, SaveLinkIntent.self,
       ListenToArticleIntent.self,
       AskLibraryIntent.self,
-    ]
+    ] + ArticleActions.intentTypes
     #if compiler(>=6.4)
       if #available(iOS 27.0, *) { types.append(SearchLibraryIntent.self) }
     #endif

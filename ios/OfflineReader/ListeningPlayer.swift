@@ -315,7 +315,11 @@ import SwiftUI
     }
     // The end comes from an empty buffer or from the delegate's didFinish, whichever is first.
     let delegate = speechDelegate
-    delegate.register(utterance, collector)
+    delegate.register(utterance, collector) { [weak self] in
+      DispatchQueue.main.async {
+        MainActor.assumeIsolated { self?.cancelled(sentence, generation: current) }
+      }
+    }
     synthesizer.write(utterance) { buffer in
       guard let pcm = buffer as? AVAudioPCMBuffer else { return }
       if pcm.frameLength > 0 {
@@ -362,9 +366,19 @@ import SwiftUI
     fill()
     if sentence == index { updateNowPlaying() }
   }
+  /// The synthesizer cancelled an utterance the app didn't (a cancel the app makes bumps the
+  /// generation first): synthesise the sentence again rather than wait on audio that won't come.
+  private func cancelled(_ sentence: Int, generation current: Int) {
+    guard current == generation, article != nil, status == .playing, synthesizing else { return }
+    synthesize(sentence)
+  }
   private func played(_ sentence: Int, generation current: Int) {
-    // Completions after a pause, seek or stop belong to discarded audio.
-    guard current == generation, article != nil, status == .playing else { return }
+    // Completions after a pause, seek or stop belong to discarded audio, and so do those fired
+    // when the system stops the engine (an interruption or configuration change whose
+    // notification hasn't arrived yet): the notification restarts the sentence.
+    guard current == generation, article != nil, status == .playing, engine.isRunning else {
+      return
+    }
     guard sentence + 1 < script.count else {
       finish()
       return
@@ -533,20 +547,35 @@ private final class BufferCollector: @unchecked Sendable {
 /// synthesis waiting.
 private final class SpeechDelegate: NSObject, AVSpeechSynthesizerDelegate, @unchecked Sendable {
   private let lock = NSLock()
-  private var pending: [ObjectIdentifier: (AVSpeechUtterance, BufferCollector)] = [:]
-  func register(_ utterance: AVSpeechUtterance, _ collector: BufferCollector) {
-    lock.withLock { pending[ObjectIdentifier(utterance)] = (utterance, collector) }
+  private struct Pending {
+    let utterance: AVSpeechUtterance
+    let collector: BufferCollector
+    /// Called when the synthesizer cancels the utterance; the player ignores it for its own cancels.
+    let cancelled: @Sendable () -> Void
   }
-  @discardableResult func forget(_ utterance: AVSpeechUtterance) -> BufferCollector? {
-    lock.withLock { pending.removeValue(forKey: ObjectIdentifier(utterance))?.1 }
+  private var pending: [ObjectIdentifier: Pending] = [:]
+  func register(
+    _ utterance: AVSpeechUtterance, _ collector: BufferCollector,
+    cancelled: @escaping @Sendable () -> Void
+  ) {
+    lock.withLock {
+      pending[ObjectIdentifier(utterance)] = Pending(
+        utterance: utterance, collector: collector, cancelled: cancelled)
+    }
   }
+  @discardableResult private func remove(_ utterance: AVSpeechUtterance) -> Pending? {
+    lock.withLock { pending.removeValue(forKey: ObjectIdentifier(utterance)) }
+  }
+  func forget(_ utterance: AVSpeechUtterance) { remove(utterance) }
   func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance)
   {
-    forget(utterance)?.finish()
+    remove(utterance)?.collector.finish()
   }
   func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance)
   {
-    forget(utterance)?.cancel()
+    guard let entry = remove(utterance) else { return }
+    entry.collector.cancel()
+    entry.cancelled()
   }
 }
 
