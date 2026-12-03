@@ -38,6 +38,36 @@ final class BackgroundDiagnosticsTests: XCTestCase {
       BackgroundDiagnostics.errorCode(NSError(domain: "synthetic-private-domain", code: 7)),
       "other_error")
   }
+  func testChargingNotesRunKeepsCountsAcrossExpiryAndRelaunch() throws {
+    let suite = "BackgroundDiagnosticsTest-\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let diagnostics = BackgroundDiagnostics(defaults: defaults)
+    XCTAssertNil(diagnostics.notesRun.startedAt)
+    diagnostics.notesScheduled(true)
+    diagnostics.notesBegan()
+    diagnostics.notesProgress(written: 2, failed: 0)
+    // The expiration handler records first, without counts; the run's own finish is then ignored.
+    diagnostics.notesFinished(.expired)
+    diagnostics.notesFinished(.noMoreWork, written: 5, failed: 1)
+    var run = diagnostics.notesRun
+    XCTAssertNotNil(run.startedAt)
+    XCTAssertNotNil(run.finishedAt)
+    XCTAssertEqual(run.written, 2)
+    XCTAssertEqual(run.outcome, "expired")
+    // Starting the run consumed the request; nothing was resubmitted.
+    XCTAssertFalse(run.scheduled)
+    diagnostics.notesScheduled(true)
+    XCTAssertTrue(diagnostics.notesRun.scheduled)
+    // A run cut off by iOS closing the app shows as incomplete after the next launch.
+    diagnostics.notesBegan()
+    diagnostics.notesProgress(written: 1, failed: 0)
+    diagnostics.launch(probeActive: false)
+    run = diagnostics.notesRun
+    XCTAssertEqual(run.outcome, "previous_run_incomplete")
+    XCTAssertEqual(run.written, 1)
+    XCTAssertNil(run.finishedAt)
+  }
   func testRelaunchDistinguishesAnUnfinishedRunFromAnActiveRun() throws {
     let suite = "BackgroundDiagnosticsTest-\(UUID().uuidString)"
     let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

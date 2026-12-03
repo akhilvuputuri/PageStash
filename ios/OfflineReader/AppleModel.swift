@@ -195,6 +195,54 @@ struct UnavailableModel: LocalLanguageModel {
         continuation.onTermination = { _ in task.cancel() }
       }
     }
+    /// "Ask Your Library" for Siri and Shortcuts: one plain guided request, no streaming.
+    func respondCitedAnswer(_ request: CitedAnswerRequest) async throws -> CitedAnswerDraft {
+      let session = LanguageModelSession(model: model, instructions: request.instructions)
+      do {
+        let answer = try await session.respond(
+          to: request.prompt, generating: GuidedCitedAnswer.self,
+          options: options(request.maxResponseTokens)
+        ).content
+        return CitedAnswerDraft(answer: answer.answer, sources: answer.sources)
+      } catch { throw AppleModelErrors.map(error) }
+    }
+    /// "Ask Your Library" (3 December 2026): the answer and its source numbers by guided generation.
+    func streamCitedAnswer(_ request: CitedAnswerRequest)
+      -> AsyncThrowingStream<CitedAnswerDraft, Error>
+    {
+      let model = self.model
+      let options = options(request.maxResponseTokens)
+      return AsyncThrowingStream { continuation in
+        let task = Task {
+          do {
+            let session = LanguageModelSession(model: model, instructions: request.instructions)
+            for try await snapshot in session.streamResponse(
+              to: request.prompt, generating: GuidedCitedAnswer.self, options: options)
+            {
+              continuation.yield(
+                CitedAnswerDraft(answer: snapshot.content.answer, sources: snapshot.content.sources))
+            }
+            continuation.finish()
+          } catch { continuation.finish(throwing: AppleModelErrors.map(error)) }
+        }
+        continuation.onTermination = { _ in task.cancel() }
+      }
+    }
+  }
+
+  /// "Ask Your Library"'s answer schema. The answer comes first so it streams; the source numbers
+  /// come last, after the model has written the answer they support. `LibraryQuestion.resolve`
+  /// keeps only numbers of sources the prompt supplied. The count matches
+  /// `LibraryQuestion.maxArticles` and the word limit its instructions.
+  @available(iOS 26.0, macOS 26.0, *)
+  @Generable
+  struct GuidedCitedAnswer {
+    @Guide(description: "The answer in at most 120 words, using only the sources.")
+    var answer: String
+    @Guide(
+      description: "The numbers of the sources the answer uses: 2 for [2]. Empty if none.",
+      .maximumCount(4))
+    var sources: [Int]
   }
 
   /// The note's schema for Apple's guided generation. The model writes the properties in this
@@ -287,7 +335,8 @@ struct UnavailableModel: LocalLanguageModel {
         case .guardrailViolation: return LocalModelError.guardrail
         case .unsupportedLanguageOrLocale: return LocalModelError.unsupportedLanguage
         case .assetsUnavailable: return LocalModelError.unavailable(.modelNotReady)
-        case .rateLimited, .concurrentRequests: return LocalModelError.busy
+        case .rateLimited: return LocalModelError.rateLimited
+        case .concurrentRequests: return LocalModelError.busy
         case .refusal: return LocalModelError.refused
         // Guided generation produced something that doesn't fit the note's schema.
         // On iOS 26 this is also how an answer cut off at the cap is reported.
@@ -309,7 +358,7 @@ struct UnavailableModel: LocalLanguageModel {
           case .refusal: return .refused
           // Private Cloud Compute has reported its daily limit as rate limiting too; either way
           // the caller falls back to the device.
-          case .rateLimited: return .busy
+          case .rateLimited: return .rateLimited
           case .timeout: return .offline
           default: return .failed
           }

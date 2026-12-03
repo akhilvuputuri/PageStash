@@ -282,8 +282,8 @@ extension ArticleWebView.Coordinator {
         self.showListeningCue(web)
       }
   }
-  /// Highlights the spoken sentence and scrolls to it, unless the reader scrolled a moment ago.
-  /// Anything but a live listen of this page clears the highlight.
+  /// Highlights the spoken sentence and scrolls to it while playing, unless the reader scrolled a
+  /// moment ago. Anything but a live listen of this page clears the highlight.
   func showListeningCue(_ web: WKWebView) {
     guard !restoring, !web.isLoading, let loaded else { return }
     // Listen reads the original; a translation on the page has no matching sentence.
@@ -296,7 +296,7 @@ extension ArticleWebView.Coordinator {
     let action = ListeningFollow.action(
       page: loaded.standardizedFileURL.absoluteString,
       listening: player.article?.url.standardizedFileURL.absoluteString,
-      cue: player.cue?.url.standardizedFileURL.absoluteString,
+      cue: player.cue?.url.standardizedFileURL.absoluteString, playing: player.isPlaying,
       userScrolling: scroll.isTracking || scroll.isDragging || scroll.isDecelerating,
       secondsSinceUserScroll: Date().timeIntervalSince(lastUserScroll))
     guard case .show(let follow) = action, let cue = player.cue else {

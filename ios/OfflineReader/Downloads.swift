@@ -186,6 +186,19 @@ final class Downloads: NSObject, URLSessionDownloadDelegate, @unchecked Sendable
     lock.unlock()
     next?.resume()
   }
+  /// Articles with a file still transferring for the current account, for Prepare for Offline.
+  func transferringItemIDs() async -> Set<String> {
+    let (_, currentGeneration) = snapshot()
+    let tasks = await session.allTasks.filter { $0.state != .canceling && $0.state != .completed }
+    return Set(
+      tasks.compactMap { task -> String? in
+        guard let description = task.taskDescription, let data = description.data(using: .utf8),
+          let transfer = try? JSONDecoder().decode(Transfer.self, from: data),
+          transfer.generation == currentGeneration
+        else { return nil }
+        return transfer.itemID
+      })
+  }
   func updateCellularPolicy() async {
     let allowed = UserDefaults.standard.bool(forKey: "cellular")
     // Existing URLSession requests are immutable. Cancel and requeue them with

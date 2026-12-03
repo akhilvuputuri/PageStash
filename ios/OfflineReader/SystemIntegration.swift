@@ -347,5 +347,10 @@ struct ReaderShortcuts: AppShortcutsProvider {
       intent: ListenToArticleIntent(),
       phrases: ["Listen in \(.applicationName)", "Continue listening in \(.applicationName)"],
       shortTitle: "Listen", systemImageName: "headphones")
+    // Ask Your Library (3 December 2026), in AskLibraryIntent.swift. Siri asks for the question.
+    AppShortcut(
+      intent: AskLibraryIntent(),
+      phrases: ["Ask \(.applicationName)", "Ask my articles in \(.applicationName)"],
+      shortTitle: "Ask PageStash", systemImageName: "sparkles")
   }
 }

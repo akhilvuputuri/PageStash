@@ -68,4 +68,13 @@ final class SpotlightSyncTests: XCTestCase {
     XCTAssertFalse(gate.finish(), "sign-out drops the queued run")
     XCTAssertTrue(gate.request())
   }
+
+  func testAddedDateParsesCapturedAtWithOrWithoutFractions() {
+    let plain = ReadingItem(id: "a", title: "A", capturedAt: "2026-12-01T10:00:00Z", assets: [])
+    let fractional = ReadingItem(
+      id: "b", title: "B", capturedAt: "2026-12-01T10:00:00.250Z", assets: [])
+    XCTAssertEqual(SpotlightSync.addedDate(plain)?.timeIntervalSince1970, 1_796_119_200)
+    XCTAssertEqual(SpotlightSync.addedDate(fractional)?.timeIntervalSince1970, 1_796_119_200.25)
+    XCTAssertNil(SpotlightSync.addedDate(ReadingItem(id: "c", title: "C", assets: [])))
+  }
 }
