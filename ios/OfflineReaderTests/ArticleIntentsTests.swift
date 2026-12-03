@@ -57,13 +57,14 @@ import XCTest
     XCTAssertNil(ArticleEntity(item, words: nil, topics: []).readingMinutes)
   }
 
-  func testExportOfAnArticleNotOnThisIPhoneUsesTheEntity() {
+  func testExportOfAnArticleNotOnThisIPhoneUsesTheEntity() async {
     let item = ReadingItem(
       id: "not-in-library", title: "Synthetic title", sourceUrl: "https://example.com/a",
       author: "A. Writer", assets: [])
     let entity = ArticleEntity(item, words: nil, topics: [])
+    let exported = await ArticleLibrary.exportText(entity)
     XCTAssertEqual(
-      ArticleLibrary.exportText(entity),
+      exported,
       "Synthetic title\nexample.com · A. Writer\nhttps://example.com/a")
   }
 

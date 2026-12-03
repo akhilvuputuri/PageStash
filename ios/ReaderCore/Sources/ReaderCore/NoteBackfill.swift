@@ -105,6 +105,28 @@ public enum NoteBackfill {
     }
   }
 
+  /// Whether unattended runs pass over an article that quiet work left for the private cloud
+  /// (3 December 2026): only while the reader still allows the private cloud and it is available
+  /// (this build is entitled and the iPhone eligible). Otherwise the long article is written on the
+  /// device like any other.
+  public static func isLeftForPrivateCloud(
+    _ key: String, left: Set<String>, allowed: Bool, cloudAvailable: Bool
+  ) -> Bool {
+    allowed && cloudAvailable && left.contains(key)
+  }
+
+  /// Prepare for Offline's progress in hundredths of an article: finished articles plus the
+  /// current note's fraction. Never lower than what was shown, because the note's fraction drops
+  /// to 0 when it finishes, a moment before the finished count goes up.
+  public static func progressUnits(done: Int, total: Int, noteFraction: Double, shown: Int)
+    -> (completed: Int, total: Int)
+  {
+    let units = max(total, 1) * 100
+    let fraction = noteFraction.isFinite ? min(1, max(0, noteFraction)) : 0
+    let now = min(done * 100 + Int(fraction * 100), units)
+    return (min(max(now, shown), units), units)
+  }
+
   /// How a model error affects the run. Rate limiting (which iOS applies to background work) and
   /// a busy model stop notes for now without blaming the article; an unavailable model stops them
   /// too. Errors about the article itself (too long, declined, unreadable) skip only it.

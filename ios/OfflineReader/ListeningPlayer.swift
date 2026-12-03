@@ -72,7 +72,8 @@ import SwiftUI
   /// Bumped by every seek, pause and stop; callbacks from older synthesis or playback are ignored.
   private var generation = 0
   private var nextToSynthesize = 0
-  private var synthesizing = false
+  /// The sentence being synthesised, and whether a system cancel of it was already retried.
+  private var synthesis = ListeningSynthesis()
   /// Sentences whose audio is scheduled on the player node since it was last stopped.
   private var scheduled: Set<Int> = []
   /// The node's sample time when the current sentence's audio began, once it has. The node only
@@ -275,7 +276,7 @@ import SwiftUI
   private func halt() {
     generation += 1
     synthesizer.stopSpeaking(at: .immediate)
-    synthesizing = false
+    synthesis.reset()
     node.stop()
     scheduled = []
     startSample = nil
@@ -296,13 +297,13 @@ import SwiftUI
     return true
   }
   private func fill() {
-    guard status == .playing, !synthesizing, nextToSynthesize < script.count,
+    guard status == .playing, !synthesis.isSynthesizing, nextToSynthesize < script.count,
       nextToSynthesize - index < Self.lookahead
     else { return }
     synthesize(nextToSynthesize)
   }
   private func synthesize(_ sentence: Int) {
-    synthesizing = true
+    synthesis.started(sentence)
     let current = generation
     let utterance = AVSpeechUtterance(string: script.sentences[sentence].text)
     utterance.voice =
@@ -333,7 +334,7 @@ import SwiftUI
   private func synthesized(_ sentence: Int, _ buffers: [AVAudioPCMBuffer], generation current: Int)
   {
     guard current == generation, article != nil, status == .playing else { return }
-    synthesizing = false
+    synthesis.finished()
     nextToSynthesize = sentence + 1
     let format = buffers.first?.format ?? connectedFormat ?? BufferCollector.fallbackFormat
     connect(format)
@@ -368,9 +369,17 @@ import SwiftUI
   }
   /// The synthesizer cancelled an utterance the app didn't (a cancel the app makes bumps the
   /// generation first): synthesise the sentence again rather than wait on audio that won't come.
+  /// Update, 3 December 2026: only for the sentence being synthesised, and once; a second cancel
+  /// of it pauses and says audio isn't available (`ListeningSynthesis`).
   private func cancelled(_ sentence: Int, generation current: Int) {
-    guard current == generation, article != nil, status == .playing, synthesizing else { return }
-    synthesize(sentence)
+    guard current == generation, article != nil, status == .playing else { return }
+    switch synthesis.cancelled(sentence) {
+    case .ignore: return
+    case .retry: synthesize(sentence)
+    case .giveUp:
+      pause()
+      notice = String(localized: ListenError.audioUnavailable.localizedStringResource)
+    }
   }
   private func played(_ sentence: Int, generation current: Int) {
     // Completions after a pause, seek or stop belong to discarded audio, and so do those fired

@@ -42,6 +42,8 @@ import UIKit
   private enum CancelCause { case person, leftApp }
   /// Why a foreground preparation was cancelled, for its result.
   private var cancelCause: CancelCause?
+  /// Bumped by every Prepare tap, so a submission that returns late acts only on its own run.
+  private var preparationRun = 0
   private var state: AppState { AppState.shared }
 
   private init() {
@@ -90,6 +92,9 @@ import UIKit
   /// Asks iOS for a charging run when there are articles to write notes for, or withdraws the
   /// request when there aren't (or the switch is off). Called when the app goes to the background.
   func schedule() {
+    if state.session != nil, !state.previewMode, state.store != nil {
+      state.localAI.pruneLeftForPrivateCloud(state.items)
+    }
     guard Self.enabled, state.session != nil, !state.previewMode, state.store != nil,
       state.localAI.availability.deviceSupportsModel, hasChargingWork
     else {
@@ -172,12 +177,15 @@ import UIKit
     guard preparation?.running != true, state.session != nil, !state.previewMode else { return }
     preparation = Preparation()
     cancelCause = nil
+    preparationRun += 1
     #if compiler(>=6.2)
       if #available(iOS 26.0, *) {
+        let run = preparationRun
         Task { @MainActor in
-          if await self.submitContinued() { return }
-          // iOS won't run it now (or it was cancelled meanwhile): run in the foreground instead.
-          guard self.preparation?.running == true else { return }
+          if await self.submitContinued(run: run) { return }
+          // iOS won't run it now (or it was cancelled meanwhile): run in the foreground instead,
+          // unless Cancel and a new Prepare replaced this run while it was submitting.
+          guard self.preparationRun == run, self.preparation?.running == true else { return }
           self.startForegroundPreparation()
         }
         return
@@ -219,7 +227,7 @@ import UIKit
 
   #if compiler(>=6.2)
     @available(iOS 26.0, *)
-    private func submitContinued() async -> Bool {
+    private func submitContinued(run: Int) async -> Bool {
       let suffix = UUID().uuidString.replacingOccurrences(of: "-", with: "")
       let identifier = "\(Self.preparePrefix).\(suffix)"
       // Continued processing handlers may be registered after launch, so each run gets its own.
@@ -254,12 +262,14 @@ import UIKit
           try BGTaskScheduler.shared.submit(request)
         #endif
       } catch {
+        // Only this run's state: a newer preparation may have started while this one submitted.
+        guard preparationRun == run else { return false }
         if prepareIdentifier == identifier { prepareIdentifier = nil }
         preparation?.continuesInBackground = false
         return false
       }
-      if preparation?.running != true {
-        // Cancelled while submitting.
+      if preparationRun != run || preparation?.running != true {
+        // Cancelled (and perhaps replaced by a new preparation) while submitting.
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier)
       }
       return true
@@ -283,9 +293,12 @@ import UIKit
       func publish() {
         let job = ai.job
         let fraction = job?.unattended == true ? job?.progress?.fraction ?? 0 : 0
-        let units = max(count.total, 1) * 100
-        task.progress.totalUnitCount = Int64(units)
-        task.progress.completedUnitCount = Int64(min(count.done * 100 + Int(fraction * 100), units))
+        // Never backwards (3 December 2026): see `NoteBackfill.progressUnits`.
+        let units = NoteBackfill.progressUnits(
+          done: count.done, total: count.total, noteFraction: fraction, shown: count.shown)
+        count.shown = units.completed
+        task.progress.totalUnitCount = Int64(units.total)
+        task.progress.completedUnitCount = Int64(units.completed)
       }
       let ticker = Task { @MainActor in
         while !Task.isCancelled {
@@ -402,6 +415,8 @@ import UIKit
 @MainActor private final class ArticleCount {
   var done = 0
   var total = 0
+  /// The completed units last shown, so progress never steps back.
+  var shown = 0
 }
 
 /// Completes a background task exactly once, from the run or its expiration handler.

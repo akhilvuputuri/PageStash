@@ -168,6 +168,37 @@ public struct ListeningClock: Equatable, Sendable {
   }
 }
 
+/// Which sentence is being synthesised, and what to do when the synthesizer cancels one the player
+/// didn't (3 December 2026). Only a cancel of the sentence being synthesised counts, so a late
+/// cancel for an earlier sentence can't start a second synthesis. A sentence is synthesised again
+/// once; a second cancel of it (a voice removed mid-listen, say) gives up, so the player pauses and
+/// says audio isn't available instead of retrying forever in silence.
+public struct ListeningSynthesis: Equatable, Sendable {
+  public enum Action: Equatable, Sendable { case ignore, retry, giveUp }
+  /// The sentence being synthesised now, if any.
+  public private(set) var current: Int?
+  private var retried: Int?
+  public init() {}
+  public var isSynthesizing: Bool { current != nil }
+  public mutating func started(_ sentence: Int) { current = sentence }
+  /// Its audio arrived: the next sentence may be retried once in turn.
+  public mutating func finished() {
+    current = nil
+    retried = nil
+  }
+  /// A seek, pause or stop discarded synthesis.
+  public mutating func reset() { self = ListeningSynthesis() }
+  public mutating func cancelled(_ sentence: Int) -> Action {
+    guard current == sentence else { return .ignore }
+    if retried == sentence {
+      reset()
+      return .giveUp
+    }
+    retried = sentence
+    return .retry
+  }
+}
+
 /// What the reader does with the sentence being spoken.
 public enum ListeningFollow {
   public enum Action: Equatable {

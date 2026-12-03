@@ -269,15 +269,19 @@ public enum LocalReadingContext {
     /// and the instructions with history about 240 (3 December 2026; how the framework renders
     /// the schema in the prompt isn't documented, so this assumes it costs as much as its JSON).
     static let instructionTokens = 800
+    /// `relations` is false when there are no finished articles to relate the note to (update,
+    /// 3 December 2026): the answer cap is then the smaller schema's, and the room the relations
+    /// and the history list would have used goes to the article text.
     public init(
-      contextTokens: Int, reservedTokens: Int = 0, tokenRatio: Double = 1, scale: Double = 1
+      contextTokens: Int, reservedTokens: Int = 0, tokenRatio: Double = 1, scale: Double = 1,
+      relations: Bool = true
     ) {
       let ratio = min(1.5, max(0.4, tokenRatio))
       let window = Double(contextTokens - reservedTokens) * scale
       func estimated(_ real: Double) -> Int { max(0, Int(real / ratio)) }
       partAnswerTokens = 160
       // Room for the longest note the schema allows, keys and punctuation included.
-      answerTokens = NoteSchema.maxAnswerTokens(relations: true)
+      answerTokens = NoteSchema.maxAnswerTokens(relations: relations)
       // A part: the window less its short instructions and answer, with a 10% margin.
       partTokens = max(200, estimated((window - 200 - Double(partAnswerTokens)) * 0.9))
       // Reduce: the window less instructions, the answer and a 10% margin.
@@ -285,7 +289,7 @@ public enum LocalReadingContext {
         400, estimated((window - Double(Self.instructionTokens) - Double(answerTokens)) * 0.9))
       // Titles and openings: about 40% on a small window, never more than 60 entries' worth.
       historyLimit = max(4, min(60, Int(Double(reduce) * 0.4) / 40))
-      historyTokens = min(Int(Double(reduce) * 0.4), historyLimit * 110)
+      historyTokens = relations ? min(Int(Double(reduce) * 0.4), historyLimit * 110) : 0
       // About 30 short tags on a small window.
       topicTokens = min(120, Int(Double(reduce) * 0.05))
       materialTokens = reduce - historyTokens - topicTokens
@@ -360,7 +364,7 @@ public enum LocalReadingContext {
           topics: topics, model: model,
           plan: Plan(
             contextTokens: model.contextTokens, reservedTokens: model.reservedTokens,
-            tokenRatio: ratio, scale: scale), now: now,
+            tokenRatio: ratio, scale: scale, relations: !newestFirst.isEmpty), now: now,
           progress: progress, partial: partial)
       } catch LocalModelError.contextTooLong {
         lastError = LocalModelError.contextTooLong
@@ -434,7 +438,9 @@ public enum LocalReadingContext {
         title: article.title, site: article.site, material: material, isNotes: isNotes,
         history: history, topics: vocabulary),
       relatesToHistory: !history.isEmpty,
-      maxResponseTokens: plan.answerTokens + model.reservedTokens)
+      // The schema without relations is about half as long (3 December 2026).
+      maxResponseTokens: NoteSchema.maxAnswerTokens(relations: !history.isEmpty)
+        + model.reservedTokens)
     func context(_ draft: NoteDraft) -> ReadingContext {
       let note = LocalNote.resolve(draft, history: history, vocabulary: vocabulary)
       return ReadingContext(

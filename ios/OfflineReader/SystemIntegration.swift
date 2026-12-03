@@ -129,8 +129,11 @@ import WidgetKit
     // Trashed and deleted items leave Spotlight until they are restored.
     let visible = SpotlightSync.visible(indexItems)
     let words = AppState.shared.wordCounts
+    let notes = AppState.shared.notes
     let current = Dictionary(
-      visible.map { ($0.id, SpotlightSync.signature($0, words: words[$0.id])) },
+      visible.map {
+        ($0.id, SpotlightSync.signature($0, words: words[$0.id], topics: notes[$0.id]?.topics ?? []))
+      },
       uniquingKeysWith: { first, _ in first })
     let plan = SpotlightSync.plan(current, indexed: indexed)
     guard !plan.isEmpty else {

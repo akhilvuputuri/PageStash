@@ -155,10 +155,18 @@ import SwiftUI
       let page = url
       let pending = ArticleTranslation.pending(texts, translated: translations)
       let total = translations.count + pending.count
+      // Update, 3 December 2026: a batch from an earlier run (Stop, then Translate) may have
+      // arrived after Translate showed what was stored; show everything stored now. `apply` is
+      // idempotent.
+      apply(translations)
       do {
         for batch in ArticleTranslation.batches(pending) {
           guard current == generation, !Task.isCancelled else { return }
-          // Another run may have translated these meanwhile.
+          // Another run may have translated these meanwhile: show them, and send only the rest.
+          let already = batch.compactMap { block in
+            translations[block.index].map { (block.index, $0) }
+          }
+          apply(Dictionary(already, uniquingKeysWith: { $1 }))
           let batch = batch.filter { translations[$0.index] == nil }
           guard !batch.isEmpty else { continue }
           let requests = batch.map {
@@ -267,8 +275,8 @@ import SwiftUI
 
   /// The page side. Blocks are the innermost paragraphs, headings, list items, quotes, captions,
   /// table cells and text-only divs outside the reader's header and footer and outside code,
-  /// except blocks that are mostly inline code. Line breaks are kept as newlines (shown with
-  /// `white-space: pre-line`). Inline code in a translated block is translated as text.
+  /// except blocks that are mostly inline code or contain a `pre` (3 December 2026). Line breaks
+  /// are kept as newlines (shown with `white-space: pre-line`). Inline code in a translated block is translated as text.
   /// A translated block's content becomes its translation as plain text (images kept); its
   /// original nodes are kept for Show Original. Each change keeps the block at the top of the
   /// screen in place (by block and fraction through it, not by pixels) and resets the listening
@@ -299,7 +307,7 @@ import SwiftUI
           const code = Array.from(el.querySelectorAll('code,kbd,samp')).filter(c => !c.parentElement.closest('code,kbd,samp')).reduce((n, c) => n + c.textContent.replace(/\\s+/g, '').length, 0);
           return all > 0 && code * 2 >= all;
         };
-        const blocks = Array.from(body.querySelectorAll(sel)).filter(el => !skip.some(s => s.contains(el)) && !el.closest('pre,code') && !el.querySelector(sel) && !mostlyCode(el));
+        const blocks = Array.from(body.querySelectorAll(sel)).filter(el => !skip.some(s => s.contains(el)) && !el.closest('pre,code') && !el.querySelector(sel) && !el.querySelector('pre') && !mostlyCode(el));
         t = {blocks, texts: blocks.map(textOf), orig: blocks.map(() => null), attrs: blocks.map(() => null)};
         window[K] = t;
       }
@@ -555,6 +563,8 @@ struct ReaderTranslationBanner: View {
     @available(iOS 18.0, *)
     fileprivate func run(_ session: TranslationSession) async {
       guard let offer, working else { return }
+      // Every way out, a cancellation included, re-enables Translate (3 December 2026).
+      defer { working = false }
       let requests = parts.map {
         TranslationSession.Request(sourceText: $0.text, clientIdentifier: $0.id)
       }
@@ -569,7 +579,6 @@ struct ReaderTranslationBanner: View {
         if error is CancellationError, Task.isCancelled { return }
         failure = ReaderTranslator.message(for: error, offer: offer)
       }
-      working = false
     }
   #endif
 }
