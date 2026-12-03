@@ -37,6 +37,11 @@ import UIKit
   }
   @Published private(set) var preparation: Preparation?
   private var prepareTask: Task<Void, Never>?
+  /// The continued processing request submitted for this preparation, until its handler starts.
+  private var prepareIdentifier: String?
+  private enum CancelCause { case person, leftApp }
+  /// Why a foreground preparation was cancelled, for its result.
+  private var cancelCause: CancelCause?
   private var state: AppState { AppState.shared }
 
   private init() {
@@ -55,9 +60,16 @@ import UIKit
   private func hasNote(_ item: ReadingItem) -> Bool {
     state.store?.hasReadingContext(item) == true
   }
-  private var hasChargingWork: Bool {
-    NoteBackfill.next(state.items, isDownloaded: isDownloaded, hasNote: hasNote) != nil
+  /// No note needed: one exists, or quiet work left this long article for the private cloud (so
+  /// `writeUnattended` would pass over it). Shared by the runs and the "is there work" check.
+  private func noteNotNeeded(_ item: ReadingItem) -> Bool {
+    hasNote(item) || state.localAI.isLeftForPrivateCloud(item)
   }
+  private func nextChargingItem(excluding handled: Set<String> = []) -> ReadingItem? {
+    NoteBackfill.next(
+      state.items, excluding: handled, isDownloaded: isDownloaded, hasNote: noteNotNeeded)
+  }
+  private var hasChargingWork: Bool { nextChargingItem() != nil }
 
   // MARK: While charging
 
@@ -121,11 +133,7 @@ import UIKit
           Self.enabled ? self.state.localAI.unattendedGate() : .stop(.turnedOff)
         },
         next: { @MainActor handled, allowed in
-          guard allowed,
-            let item = NoteBackfill.next(
-              self.state.items, excluding: handled, isDownloaded: self.isDownloaded,
-              hasNote: self.hasNote)
-          else { return .done }
+          guard allowed, let item = self.nextChargingItem(excluding: handled) else { return .done }
           return .item(item)
         },
         write: { @MainActor item in
@@ -163,28 +171,55 @@ import UIKit
   func prepareForOffline() {
     guard preparation?.running != true, state.session != nil, !state.previewMode else { return }
     preparation = Preparation()
+    cancelCause = nil
     #if compiler(>=6.2)
-      if #available(iOS 26.0, *), submitContinued() { return }
+      if #available(iOS 26.0, *) {
+        Task { @MainActor in
+          if await self.submitContinued() { return }
+          // iOS won't run it now (or it was cancelled meanwhile): run in the foreground instead.
+          guard self.preparation?.running == true else { return }
+          self.startForegroundPreparation()
+        }
+        return
+      }
     #endif
+    startForegroundPreparation()
+  }
+  private func startForegroundPreparation() {
+    preparation?.continuesInBackground = false
     prepareTask = Task { @MainActor in
       let result = await self.runPreparation(report: nil)
       self.finishPreparation(result)
     }
   }
   func cancelPreparation() {
-    prepareTask?.cancel()
+    guard preparation?.running == true else { return }
+    cancelCause = .person
+    if let prepareTask {
+      prepareTask.cancel()
+      return
+    }
+    // Submitted (or being submitted) but not started by iOS: withdraw the request and finish.
+    if let identifier = prepareIdentifier {
+      BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier)
+    }
+    prepareIdentifier = nil
+    preparation?.running = false
+    preparation?.result = "Cancelled before it started."
+    state.message = preparation?.result
   }
 
   private func enteredBackground() {
     // Without a continued processing task, preparing needs the app on screen.
     if let preparation, preparation.running, !preparation.continuesInBackground {
+      cancelCause = .leftApp
       prepareTask?.cancel()
     }
   }
 
   #if compiler(>=6.2)
     @available(iOS 26.0, *)
-    private func submitContinued() -> Bool {
+    private func submitContinued() async -> Bool {
       let suffix = UUID().uuidString.replacingOccurrences(of: "-", with: "")
       let identifier = "\(Self.preparePrefix).\(suffix)"
       // Continued processing handlers may be registered after launch, so each run gets its own.
@@ -202,27 +237,71 @@ import UIKit
         identifier: identifier, title: "Preparing for Offline", subtitle: "Starting")
       // Start now or not at all: a queued start could come long after the tap.
       request.strategy = .fail
+      // Set before submitting: the handler may start before the submission returns.
+      prepareIdentifier = identifier
+      preparation?.continuesInBackground = true
       do {
-        try BGTaskScheduler.shared.submit(request)
+        #if compiler(>=6.4)
+          if #available(iOS 27.0, *) {
+            // iOS 27 deprecates the synchronous submit in favour of this one, which reports every
+            // error condition (Apple: don't call it on the main thread).
+            try await Task.detached { try await BGTaskScheduler.shared.submitTaskRequest(request) }
+              .value
+          } else {
+            try BGTaskScheduler.shared.submit(request)
+          }
+        #else
+          try BGTaskScheduler.shared.submit(request)
+        #endif
       } catch {
+        if prepareIdentifier == identifier { prepareIdentifier = nil }
+        preparation?.continuesInBackground = false
         return false
       }
-      preparation?.continuesInBackground = true
+      if preparation?.running != true {
+        // Cancelled while submitting.
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier)
+      }
       return true
     }
 
     @available(iOS 26.0, *)
     private func runContinued(_ task: BGContinuedProcessingTask) {
       let completion = TaskCompletion(task)
-      task.progress.totalUnitCount = 1
+      // A request withdrawn by Cancel (or from an earlier preparation) does nothing.
+      guard preparation?.running == true, prepareIdentifier == task.identifier else {
+        completion.finish(success: false)
+        return
+      }
+      prepareIdentifier = nil
+      task.progress.totalUnitCount = 100
       task.progress.completedUnitCount = 0
-      let operation = Task { @MainActor in
-        let result = await self.runPreparation { done, total in
-          task.progress.totalUnitCount = Int64(max(total, 1))
-          task.progress.completedUnitCount = Int64(min(done, total))
-          task.updateTitle(
-            "Preparing for Offline", subtitle: "\(done) of \(total) \(total == 1 ? "article" : "articles")")
+      // Progress in hundredths of an article, so the current note's model calls (parts of a long
+      // article) move it too, not only finished articles.
+      let count = ArticleCount()
+      let ai = state.localAI
+      func publish() {
+        let job = ai.job
+        let fraction = job?.unattended == true ? job?.progress?.fraction ?? 0 : 0
+        let units = max(count.total, 1) * 100
+        task.progress.totalUnitCount = Int64(units)
+        task.progress.completedUnitCount = Int64(min(count.done * 100 + Int(fraction * 100), units))
+      }
+      let ticker = Task { @MainActor in
+        while !Task.isCancelled {
+          publish()
+          try? await Task.sleep(for: .seconds(1))
         }
+      }
+      let operation = Task { @MainActor in
+        let result = await self.runPreparation { handled, targets in
+          count.done = handled
+          count.total = targets
+          publish()
+          task.updateTitle(
+            "Preparing for Offline", subtitle: "\(handled) of \(targets) \(targets == 1 ? "article" : "articles")")
+        }
+        ticker.cancel()
         self.finishPreparation(result)
         completion.finish(success: result.summary.stop == .noMoreWork)
       }
@@ -255,14 +334,14 @@ import UIKit
     let targets = NoteBackfill.offlineTargets(
       state.items, writesNotes: writesNotes,
       isPaused: { [store = state.store] in store?.isPaused($0.id) == true },
-      isDownloaded: isDownloaded, hasNote: hasNote)
+      isDownloaded: isDownloaded, hasNote: noteNotNeeded)
     let targetSet = Set(targets)
     var tally = NoteBackfill.Tally()
     func count(_ handled: Set<String>, notesActive: Bool) async {
       let transferring = await Downloads.shared.transferringItemIDs()
       tally = NoteBackfill.tally(
         targets, items: state.items, notesActive: notesActive, handledNotes: handled,
-        isDownloaded: isDownloaded, isDownloading: { transferring.contains($0) }, hasNote: hasNote)
+        isDownloaded: isDownloaded, isDownloading: { transferring.contains($0) }, hasNote: noteNotNeeded)
       preparation?.done = tally.handled
       preparation?.total = targets.count
       report?(tally.handled, targets.count)
@@ -276,7 +355,7 @@ import UIKit
         if allowed, writesNotes,
           let item = NoteBackfill.next(
             self.state.items.filter { targetSet.contains($0.id) }, excluding: handled,
-            isDownloaded: self.isDownloaded, hasNote: self.hasNote)
+            isDownloaded: self.isDownloaded, hasNote: self.noteNotNeeded)
         {
           return .item(item)
         }
@@ -302,10 +381,12 @@ import UIKit
     switch result.summary.stop {
     case .noMoreWork: break
     case .cancelled, .expired:
-      parts.append(
-        preparation?.continuesInBackground == true
-          ? "Stopped before finishing; downloads continue"
-          : "Stopped when PageStash left the screen; downloads continue")
+      switch cancelCause {
+      case .person?: parts.append("Cancelled; downloads already started continue")
+      case .leftApp?: parts.append("Stopped when PageStash left the screen; downloads continue")
+      // The continued task's expiration: the system's Cancel or iOS ending it look the same.
+      case nil: parts.append("Stopped before finishing; downloads continue")
+      }
     default: parts.append(result.summary.stop.message)
     }
     let result =
@@ -315,6 +396,12 @@ import UIKit
     state.message = result
     prepareTask = nil
   }
+}
+
+/// Prepare for Offline's "N of M", for the continued task's progress.
+@MainActor private final class ArticleCount {
+  var done = 0
+  var total = 0
 }
 
 /// Completes a background task exactly once, from the run or its expiration handler.

@@ -73,6 +73,8 @@ final class BackgroundDiagnostics: @unchecked Sendable {
       fields: [
         "notesStartedAt": Date().timeIntervalSince1970, "notesOutcome": "running",
         "notesWritten": 0, "notesFailed": 0, "notesFinishedAt": 0,
+        // iOS consumed the request by starting this run; a resubmit sets it again.
+        "notesScheduled": false,
       ])
   }
   /// Called after each saved note too, so an interrupted run still shows what it wrote.

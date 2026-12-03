@@ -54,7 +54,7 @@ final class NoteBackfillTests: XCTestCase {
   func testReschedulesOnlyWhenWorkRemainsAndWaitsAfterThrottling() {
     XCTAssertNil(NoteBackfill.rescheduleDelay(after: .expired, workRemains: false))
     XCTAssertEqual(NoteBackfill.rescheduleDelay(after: .expired, workRemains: true), 0)
-    XCTAssertEqual(NoteBackfill.rescheduleDelay(after: .lowPower, workRemains: true), 0)
+    XCTAssertEqual(NoteBackfill.rescheduleDelay(after: .lowPower, workRemains: true), 1800)
     XCTAssertEqual(NoteBackfill.rescheduleDelay(after: .throttled, workRemains: true), 1800)
     XCTAssertEqual(NoteBackfill.rescheduleDelay(after: .tooHot, workRemains: true), 1800)
     for stop in [NoteBackfill.StopReason.noMoreWork, .cancelled, .modelUnavailable, .turnedOff] {

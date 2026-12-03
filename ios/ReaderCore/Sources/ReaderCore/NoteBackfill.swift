@@ -26,7 +26,7 @@ public enum NoteBackfill {
 
     public var message: String {
       switch self {
-      case .noMoreWork: return "Every downloaded article has a note."
+      case .noMoreWork: return "Nothing more to write for now."
       case .expired: return "iOS ended the background time. It continues on a later charge."
       case .cancelled: return "Stopped before finishing."
       case .throttled:
@@ -118,12 +118,13 @@ public enum NoteBackfill {
   }
 
   /// When to ask iOS for another charging run, or nil to wait until the app next goes to the
-  /// background (which schedules one when there's work). Throttling and heat get a gap first.
+  /// background (which schedules one when there's work). Throttling, heat and Low Power Mode get a
+  /// gap first.
   public static func rescheduleDelay(after stop: StopReason, workRemains: Bool) -> TimeInterval? {
     guard workRemains else { return nil }
     switch stop {
-    case .expired, .lowPower: return 0
-    case .throttled, .tooHot: return 30 * 60
+    case .expired: return 0
+    case .throttled, .tooHot, .lowPower: return 30 * 60
     case .noMoreWork, .cancelled, .modelUnavailable, .turnedOff: return nil
     }
   }

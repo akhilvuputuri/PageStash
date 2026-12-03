@@ -55,7 +55,10 @@ final class BackgroundDiagnosticsTests: XCTestCase {
     XCTAssertNotNil(run.finishedAt)
     XCTAssertEqual(run.written, 2)
     XCTAssertEqual(run.outcome, "expired")
-    XCTAssertTrue(run.scheduled)
+    // Starting the run consumed the request; nothing was resubmitted.
+    XCTAssertFalse(run.scheduled)
+    diagnostics.notesScheduled(true)
+    XCTAssertTrue(diagnostics.notesRun.scheduled)
     // A run cut off by iOS closing the app shows as incomplete after the next launch.
     diagnostics.notesBegan()
     diagnostics.notesProgress(written: 1, failed: 0)

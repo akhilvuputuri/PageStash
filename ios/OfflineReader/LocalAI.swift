@@ -54,6 +54,10 @@ import ReaderCore
   private var thermalObserver: NSObjectProtocol?
   private var cloud: (any LocalLanguageModel)?
   private var cloudResolved = false
+  /// Articles (by item and content version) that quiet or unattended work left for the private
+  /// cloud, kept across launches so charging runs aren't requested for them.
+  private static let leftForCloudKey = "notesLeftForPrivateCloud"
+  private var leftForCloud = Set(UserDefaults.standard.stringArray(forKey: leftForCloudKey) ?? [])
 
   init(model: any LocalLanguageModel = LocalModels.current()) {
     self.model = model
@@ -105,6 +109,16 @@ import ReaderCore
   func refreshPrivateCloudStatus() async {
     let status = await LocalModels.privateCloudStatus()
     if status != privateCloudStatus { privateCloudStatus = status }
+  }
+
+  /// Whether quiet work left this article for the private cloud, which is still allowed, so an
+  /// unattended run wouldn't write it.
+  func isLeftForPrivateCloud(_ item: ReadingItem) -> Bool {
+    allowsPrivateCloud && leftForCloud.contains(Self.key(item))
+  }
+  private func rememberLeftForPrivateCloud(_ item: ReadingItem) {
+    guard leftForCloud.insert(Self.key(item)).inserted else { return }
+    UserDefaults.standard.set(Array(leftForCloud), forKey: Self.leftForCloudKey)
   }
 
   // MARK: Explicit
@@ -228,6 +242,8 @@ import ReaderCore
     queue.removeAll()
     attempted.removeAll()
     failures.removeAll()
+    leftForCloud.removeAll()
+    UserDefaults.standard.removeObject(forKey: Self.leftForCloudKey)
     task?.cancel()
   }
 
@@ -262,6 +278,7 @@ import ReaderCore
           // Paused; it may be tried again on a later visit.
           attempted.remove(Self.key(item))
         } catch is LeftForPrivateCloud {
+          rememberLeftForPrivateCloud(item)
         } catch where NoteBackfill.disposition(of: error) != .failed {
           // Rate limited, busy or unavailable: not this article's fault; try it on a later visit.
           attempted.remove(Self.key(item))
@@ -310,6 +327,7 @@ import ReaderCore
       }
       return true
     } catch is LeftForPrivateCloud {
+      rememberLeftForPrivateCloud(item)
       return false
     } catch {
       if NoteBackfill.disposition(of: error) == .failed {

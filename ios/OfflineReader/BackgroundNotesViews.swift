@@ -1,3 +1,4 @@
+import BackgroundTasks
 import ReaderCore
 import SwiftUI
 
@@ -6,6 +7,8 @@ struct ChargingNotesSettings: View {
   @ObservedObject private var ai = AppState.shared.localAI
   @AppStorage(BackgroundNotes.settingKey) private var enabled = true
   @State private var run = BackgroundDiagnostics.shared.notesRun
+  /// Whether iOS holds a charging request now (read from iOS, not remembered).
+  @State private var pending = false
   @Environment(\.themeTokens) private var tokens
 
   var body: some View {
@@ -16,7 +19,7 @@ struct ChargingNotesSettings: View {
           run = BackgroundDiagnostics.shared.notesRun
         }
       if enabled {
-        ChargingRunStatus(run: run, availability: ai.availability)
+        ChargingRunStatus(run: run, pending: pending, availability: ai.availability)
       }
     } header: {
       Text("Notes While Charging")
@@ -30,6 +33,9 @@ struct ChargingNotesSettings: View {
       // Refresh while Settings is open, so a run that ends meanwhile shows.
       while !Task.isCancelled {
         run = BackgroundDiagnostics.shared.notesRun
+        pending = await BGTaskScheduler.shared.pendingTaskRequests().contains {
+          $0.identifier == BackgroundNotes.chargingID
+        }
         try? await Task.sleep(for: .seconds(5))
       }
     }
@@ -39,6 +45,7 @@ struct ChargingNotesSettings: View {
 /// The latest charging run in words: when, how many notes and why it stopped.
 struct ChargingRunStatus: View {
   let run: BackgroundDiagnostics.NotesRun
+  let pending: Bool
   let availability: LocalModelAvailability
   @Environment(\.themeTokens) private var tokens
 
@@ -49,7 +56,7 @@ struct ChargingRunStatus: View {
     }
     guard let started = run.startedAt else {
       lines.append(
-        run.scheduled
+        pending
           ? "Waiting for iOS to run it while charging."
           : "Hasn't run yet. It's scheduled when you leave PageStash with articles that need notes.")
       return lines
@@ -70,7 +77,7 @@ struct ChargingRunStatus: View {
       }
       lines.append(line)
     }
-    if run.scheduled { lines.append("Next run requested from iOS.") }
+    if pending { lines.append("Next run requested from iOS.") }
     return lines
   }
 
