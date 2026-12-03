@@ -178,34 +178,56 @@ final class ListeningTests: XCTestCase {
 
   func testReaderFollowsOnlyALiveListenOfItsOwnPage() {
     let show = ListeningFollow.action(
-      page: "a", listening: "a", cue: "a", userScrolling: false, secondsSinceUserScroll: 60)
+      page: "a", listening: "a", cue: "a", playing: true, userScrolling: false,
+      secondsSinceUserScroll: 60)
     XCTAssertEqual(show, .show(follow: true))
     // Stopped or finished: the player has no article, whatever cue is left.
     XCTAssertEqual(
       ListeningFollow.action(
-        page: "a", listening: nil, cue: "a", userScrolling: false, secondsSinceUserScroll: 60),
+        page: "a", listening: nil, cue: "a", playing: true, userScrolling: false,
+        secondsSinceUserScroll: 60),
       .clear)
     // Another article is playing, or the cue is stale from another one.
     XCTAssertEqual(
       ListeningFollow.action(
-        page: "a", listening: "b", cue: "b", userScrolling: false, secondsSinceUserScroll: 60),
+        page: "a", listening: "b", cue: "b", playing: true, userScrolling: false,
+        secondsSinceUserScroll: 60),
       .clear)
     XCTAssertEqual(
       ListeningFollow.action(
-        page: "a", listening: "a", cue: "b", userScrolling: false, secondsSinceUserScroll: 60),
+        page: "a", listening: "a", cue: "b", playing: true, userScrolling: false,
+        secondsSinceUserScroll: 60),
       .clear)
     XCTAssertEqual(
       ListeningFollow.action(
-        page: "a", listening: "a", cue: nil, userScrolling: false, secondsSinceUserScroll: 60),
+        page: "a", listening: "a", cue: nil, playing: true, userScrolling: false,
+        secondsSinceUserScroll: 60),
       .clear)
     // The reader is scrolling, or just did: highlight without moving the page.
     XCTAssertEqual(
       ListeningFollow.action(
-        page: "a", listening: "a", cue: "a", userScrolling: true, secondsSinceUserScroll: 60),
+        page: "a", listening: "a", cue: "a", playing: true, userScrolling: true,
+        secondsSinceUserScroll: 60),
       .show(follow: false))
     XCTAssertEqual(
       ListeningFollow.action(
-        page: "a", listening: "a", cue: "a", userScrolling: false, secondsSinceUserScroll: 2),
+        page: "a", listening: "a", cue: "a", playing: true, userScrolling: false,
+        secondsSinceUserScroll: 2),
       .show(follow: false))
+  }
+
+  func testPausedListenHighlightsWithoutMovingThePage() {
+    // Paused: the reader may have read on; reopening must not scroll back to the paused sentence.
+    XCTAssertEqual(
+      ListeningFollow.action(
+        page: "a", listening: "a", cue: "a", playing: false, userScrolling: false,
+        secondsSinceUserScroll: 60),
+      .show(follow: false))
+    // A paused listen of another article still clears the page.
+    XCTAssertEqual(
+      ListeningFollow.action(
+        page: "a", listening: "b", cue: "b", playing: false, userScrolling: false,
+        secondsSinceUserScroll: 60),
+      .clear)
   }
 }
