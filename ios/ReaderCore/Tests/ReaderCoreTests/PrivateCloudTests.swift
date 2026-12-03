@@ -25,7 +25,7 @@ final class PrivateCloudTests: XCTestCase {
       privateCloud: remote, progress: { steps.append($0) })
     XCTAssertEqual(remote.calls.count, 1)
     XCTAssertTrue(remote.calls[0].prompt.contains("Sentence 700"), "The whole article is sent")
-    XCTAssertEqual(remote.calls[0].max, 520 + 2048, "Room for the answer and the reasoning")
+    XCTAssertEqual(remote.calls[0].max, NoteSchema.maxAnswerTokens(relations: true) + 2048, "Room for the answer and the reasoning")
     XCTAssertEqual(onDevice.calls.count, 0)
     XCTAssertEqual(outcome.context.model, "apple-private-cloud")
     XCTAssertTrue(outcome.context.isPrivateCloud)
@@ -140,7 +140,7 @@ final class PrivateCloudTests: XCTestCase {
     XCTAssertGreaterThan(calibrated.directTokens, plain.directTokens)
     let reasoning = LocalReadingContext.Plan(contextTokens: 32_768, reservedTokens: 2048)
     XCTAssertLessThanOrEqual(
-      reasoning.historyTokens + reasoning.materialTokens + reasoning.answerTokens + 2048 + 360,
+      reasoning.historyTokens + reasoning.materialTokens + reasoning.answerTokens + 2048 + 800,
       32_768)
     XCTAssertEqual(reasoning.historyLimit, 60)
   }

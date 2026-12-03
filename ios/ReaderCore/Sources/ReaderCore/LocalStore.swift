@@ -193,6 +193,20 @@ public final class LocalStore: @unchecked Sendable {
       return context.contentVersion == item.contentVersion ? context : nil
     }
   }
+  /// Every saved note's row line and topics, by item ID, for the Library. Notes for an older
+  /// content version are included; `LibraryTopics.current` drops them.
+  public func noteDigests() throws -> [String: NoteDigest] {
+    try synchronized {
+      var digests: [String: NoteDigest] = [:]
+      for row in try rows("SELECT json FROM contexts") {
+        guard let json = row.first,
+          let context = try? decoder.decode(ReadingContext.self, from: Data(json.utf8))
+        else { continue }
+        digests[context.itemId] = NoteDigest(context)
+      }
+      return digests
+    }
+  }
   /// Keeps a synced note for the item's current content, unless this device has a newer one or
   /// one written by the on-device model (see `ReadingContext.keepsStored`).
   private func storeSyncedContext(_ context: ReadingContext, for item: ReadingItem) throws {

@@ -244,6 +244,8 @@ struct LibraryList: View {
     return state.items.contains { $0.id == undo.item.id && $0.archived == undo.archived }
   }
   @State private var collection = "All"
+  /// The chosen topic (from notes' suggested tags), or nil for all.
+  @State private var topic: String?
   @ObservedObject private var search = LibrarySearch.shared
   /// The last item moved to Trash, offered for Undo until the next action or dismissal.
   @State private var trashedUndo: ReadingItem?
@@ -275,6 +277,11 @@ struct LibraryList: View {
           \.collections))
     ).sorted()
   }
+  private var topics: [TopicCount] {
+    LibraryTopics.counts(
+      state.notes,
+      items: state.items.filter { $0.hasPreparedContent && !$0.isTrashed && $0.archived == archived })
+  }
   private var ownScope: LibrarySearchScope { archived ? .archive : .library }
   private var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
   /// The scope in effect: the chosen one while searching, otherwise this list's own.
@@ -284,6 +291,7 @@ struct LibraryList: View {
     let query: String
     let titles: Int
     let downloaded: Int
+    let topics: Int
   }
   /// Titles are indexed too, so a renamed or newly synced article runs the search again.
   private var searchKey: SearchKey {
@@ -292,16 +300,25 @@ struct LibraryList: View {
       titles.combine(item.id)
       titles.combine(item.title)
     }
+    var topics = Hasher()
+    for (id, note) in state.notes.sorted(by: { $0.key < $1.key }) {
+      topics.combine(id)
+      topics.combine(note.topics)
+    }
     return SearchKey(
-      query: query, titles: titles.finalize(), downloaded: state.wordCounts.count)
+      query: query, titles: titles.finalize(), downloaded: state.wordCounts.count,
+      topics: topics.finalize())
   }
   private func visibleItems() -> [ReadingItem] {
-    let scope = effectiveScope
-    return state.items.filter {
-      $0.hasPreparedContent && !$0.isTrashed && scope.includes(archived: $0.archived)
-        && (collection == "All" || $0.collections.contains(collection))
-        // Until the first lookup for a new search finishes, the list stays as it was.
-        && (!searching || matches?.contains($0.id) ?? true)
+    let scope: LibrarySearchScope = effectiveScope
+    return state.items.filter { (item: ReadingItem) -> Bool in
+      guard item.hasPreparedContent, !item.isTrashed, scope.includes(archived: item.archived)
+      else { return false }
+      if collection != "All" && !item.collections.contains(collection) { return false }
+      if let topic, state.notes[item.id]?.topics.contains(topic) != true { return false }
+      // Until the first lookup for a new search finishes, the list stays as it was.
+      if searching, let matches, !matches.contains(item.id) { return false }
+      return true
     }
   }
   private func toggleArchive(_ item: ReadingItem) {
@@ -373,242 +390,302 @@ struct LibraryList: View {
         systemImage: item.archived ? "tray.and.arrow.up" : "archivebox")
     }
   }
+  // The body is split into small pieces so older compilers (Xcode 16.4) type-check it in time.
   var body: some View {
-    let filtered = visibleItems()
-    List {
-      if filtered.isEmpty {
-        ContentUnavailableView(
+    let filtered: [ReadingItem] = visibleItems()
+    return withStatusBarAndAlerts(withSearchAndFilters(styledList(filtered)))
+  }
+  @ViewBuilder private func listContent(_ filtered: [ReadingItem]) -> some View {
+    if filtered.isEmpty {
+      ContentUnavailableView(
+        query.isEmpty
+          ? (archived ? "No archived reads" : "Your next good read") : "No matches",
+        systemImage: archived ? "archivebox" : "book",
+        description: Text(
           query.isEmpty
-            ? (archived ? "No archived reads" : "Your next good read") : "No matches",
-          systemImage: archived ? "archivebox" : "book",
-          description: Text(
-            query.isEmpty
-              ? (archived
-                ? "Finished articles remain available here."
-                : "Save a link here or send one through your assistant.")
-              : effectiveScope == .all
-                ? "Try a title or the start of words from a downloaded article."
-                : "Try the start of a word, or search All.")
-        ).listRowSeparator(.hidden).listRowBackground(tokens.nativePage)
+            ? (archived
+              ? "Finished articles remain available here."
+              : "Save a link here or send one through your assistant.")
+            : effectiveScope == .all
+              ? "Try a title or the start of words from a downloaded article."
+              : "Try the start of a word, or search All.")
+      ).listRowSeparator(.hidden).listRowBackground(tokens.nativePage)
+    }
+    ForEach(filtered) { item in row(item) }
+    if !archived && (!imports.isEmpty || !state.sharedSaves.isEmpty) {
+      // Pending and failed imports stay one tap away without sitting above the reading list.
+      Button {
+        showImports = true
+      } label: {
+        HStack(spacing: 8) {
+          Image(systemName: "tray")
+          Text(importSummary)
+          Spacer()
+          Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
+        }.font(.footnote).foregroundStyle(tokens.secondaryInk.color)
       }
-      ForEach(filtered) { item in
+      .accessibilityIdentifier("Review imports")
+      .listRowBackground(tokens.nativePage).listRowSeparator(.hidden)
+      .listRowInsets(EdgeInsets(top: 14, leading: 20, bottom: 14, trailing: 20))
+    }
+  }
+  private func row(_ item: ReadingItem) -> some View {
+    Button {
+      state.open(item.id)
+    } label: {
+      HStack(alignment: .center, spacing: 12) {
+        ArticleRow(item: item)
+        Spacer(minLength: 0)
+        Image(systemName: "chevron.forward").font(.footnote.weight(.semibold))
+          .foregroundStyle(.tertiary).accessibilityHidden(true)
+      }
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .articleEntity(item.id)
+    .readerZoomSource(id: item.id, in: transition)
+    .listRowBackground(tokens.nativePage)
+    .listRowSeparator(.hidden).listRowInsets(
+      EdgeInsets(top: 14, leading: 20, bottom: 14, trailing: 20)
+    )
+    // Archive takes the full swipe. Delete only moves to Trash, but still needs a deliberate tap.
+    .swipeActions(edge: .leading) { archiveButton(item).tint(.gray) }
+    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+      Button {
+        moveToTrash(item)
+      } label: {
+        Label("Delete", systemImage: "trash")
+      }.tint(.red)
+    }
+    .contextMenu {
+      archiveButton(item)
+      Button {
+        collectionName = ""
+        collectionTarget = item
+      } label: {
+        Label("Add to Collection", systemImage: "folder.badge.plus")
+      }
+      if (try? state.store?.readerURL(item.id)) != nil {
         Button {
-          state.open(item.id)
+          state.removeDownload(item)
         } label: {
-          HStack(alignment: .center, spacing: 12) {
-            ArticleRow(item: item)
-            Spacer(minLength: 0)
-            Image(systemName: "chevron.forward").font(.footnote.weight(.semibold))
-              .foregroundStyle(.tertiary).accessibilityHidden(true)
-          }
-          .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .articleEntity(item.id)
-        .readerZoomSource(id: item.id, in: transition)
-        .listRowBackground(tokens.nativePage)
-        .listRowSeparator(.hidden).listRowInsets(
-          EdgeInsets(top: 14, leading: 20, bottom: 14, trailing: 20)
-        )
-        // Archive takes the full swipe. Delete only moves to Trash, but still needs a deliberate tap.
-        .swipeActions(edge: .leading) { archiveButton(item).tint(.gray) }
-        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-          Button {
-            moveToTrash(item)
-          } label: {
-            Label("Delete", systemImage: "trash")
-          }.tint(.red)
-        }
-        .contextMenu {
-          archiveButton(item)
-          Button {
-            collectionName = ""
-            collectionTarget = item
-          } label: {
-            Label("Add to Collection", systemImage: "folder.badge.plus")
-          }
-          if (try? state.store?.readerURL(item.id)) != nil {
-            Button {
-              state.removeDownload(item)
-            } label: {
-              Label("Remove Download", systemImage: "arrow.down.circle.dotted")
-            }
-          }
-          if Downloads.shared.isStorageFull(itemID: item.id) {
-            Button {
-              showSettings = true
-            } label: {
-              Label("Manage Storage", systemImage: "externaldrive")
-            }
-          }
-          if let link = item.webURL {
-            Divider()
-            SourceLinkActions(url: link)
-          }
-          Divider()
-          Button(role: .destructive) {
-            moveToTrash(item)
-          } label: {
-            Label("Move to Trash", systemImage: "trash")
-          }
+          Label("Remove Download", systemImage: "arrow.down.circle.dotted")
         }
       }
-      if !archived && (!imports.isEmpty || !state.sharedSaves.isEmpty) {
-        // Pending and failed imports stay one tap away without sitting above the reading list.
+      if Downloads.shared.isStorageFull(itemID: item.id) {
         Button {
-          showImports = true
+          showSettings = true
         } label: {
-          HStack(spacing: 8) {
-            Image(systemName: "tray")
-            Text(importSummary)
+          Label("Manage Storage", systemImage: "externaldrive")
+        }
+      }
+      if let link = item.webURL {
+        Divider()
+        SourceLinkActions(url: link)
+      }
+      Divider()
+      Button(role: .destructive) {
+        moveToTrash(item)
+      } label: {
+        Label("Move to Trash", systemImage: "trash")
+      }
+    }
+  }
+  private func styledList(_ filtered: [ReadingItem]) -> some View {
+    List { listContent(filtered) }
+      .listStyle(.plain)
+      .scrollContentBackground(.hidden)
+      .background(tokens.nativePage)
+      // Closing the search returns the scope to this list's own.
+      .background { SearchDismissal { scope = nil } }
+      .refreshable { try? await state.sync(forceManifest: true) }
+      .navigationTitle(archived ? "Archive" : "Library")
+      // Articles behind an Undo banner keep their downloads, so Undo never needs a new download.
+      .onChange(of: undoProtected, initial: true) { _, _ in protectUndoItems() }
+      // Not cleared on disappearing: a list pushed over or covered still has its banner. A stale
+      // entry from a closed Archive only keeps one download until that slot is next used.
+      .onAppear { protectUndoItems() }
+  }
+  private func withSearchAndFilters<Content: View>(_ content: Content) -> some View {
+    content
+      .searchable(text: $query, prompt: "Search \(archived ? "archive" : "library")")
+      .searchScopes(
+        Binding(get: { scope ?? ownScope }, set: { scope = $0 }), activation: .onSearchPresentation
+      ) {
+        ForEach(LibrarySearchScope.allCases) { Text($0.rawValue).tag($0) }
+      }
+      .task(id: searchKey) { await runSearch() }
+      .onChange(of: search.request, initial: true) {
+        guard !archived, let request = search.take(.fill) else { return }
+        (query, collection, scope, topic) = (request.term, "All", nil, nil)
+      }
+      .toolbar { filterToolbar }
+  }
+  private func runSearch() async {
+    guard searching else {
+      matches = nil
+      return
+    }
+    // A short pause while typing, so fast typing runs one search instead of one per letter.
+    try? await Task.sleep(for: .milliseconds(150))
+    guard !Task.isCancelled else { return }
+    // Topics suggested in Reading Context notes are searchable too.
+    matches = ((try? state.store?.search(query)) ?? [])
+      .union(LibraryTopics.matching(query, notes: state.notes))
+  }
+  @ToolbarContentBuilder private var filterToolbar: some ToolbarContent {
+    if !collections.isEmpty || !topics.isEmpty {
+      ToolbarItem(placement: .topBarTrailing) {
+        LibraryFilterMenu(
+          collections: collections, topics: topics, collection: $collection, topic: $topic)
+      }
+    }
+  }
+  private func withStatusBarAndAlerts<Content: View>(_ content: Content) -> some View {
+    content
+      .libraryStatusBar { statusBar }
+      .sensoryFeedback(.success, trigger: archiveCommits)
+      .alert(
+        "Add to Collection",
+        isPresented: Binding(
+          get: { collectionTarget != nil }, set: { if !$0 { collectionTarget = nil } })
+      ) {
+        TextField("Collection name", text: $collectionName)
+        Button("Add") {
+          if let item = collectionTarget { state.addToCollection(item, name: collectionName) }
+        }
+        Button("Cancel", role: .cancel) {}
+      }
+      .onChange(of: collections) { _, names in dropMissingCollection(names) }
+      .onChange(of: topics) { _, list in dropMissingTopic(list) }
+  }
+  @ViewBuilder private var statusBar: some View {
+    if state.readingUndo != nil || state.message != nil || showTrashUndo || showArchiveUndo {
+      VStack(spacing: 8) {
+        if showArchiveUndo, let undo = archiveUndo {
+          HStack {
+            Text(undo.archived ? "Moved to Archive" : "Moved to Library").font(.callout)
             Spacer()
-            Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
-          }.font(.footnote).foregroundStyle(tokens.secondaryInk.color)
+            StatusBarButton("Undo") { undoArchive() }
+              .font(.callout.weight(.semibold))
+              .accessibilityLabel(undo.archived ? "Undo Archive" : "Undo Move to Library")
+            Button {
+              archiveUndo = nil
+            } label: {
+              Image(systemName: "xmark").frame(minWidth: 44, minHeight: 44)
+            }
+            .accessibilityLabel("Dismiss undo")
+          }
         }
-        .accessibilityIdentifier("Review imports")
-        .listRowBackground(tokens.nativePage).listRowSeparator(.hidden)
-        .listRowInsets(EdgeInsets(top: 14, leading: 20, bottom: 14, trailing: 20))
-      }
-    }
-    .listStyle(.plain)
-    .scrollContentBackground(.hidden)
-    .background(tokens.nativePage)
-    // Closing the search returns the scope to this list's own.
-    .background { SearchDismissal { scope = nil } }
-    .refreshable { try? await state.sync(forceManifest: true) }
-    .navigationTitle(archived ? "Archive" : "Library")
-    // Articles behind an Undo banner keep their downloads, so Undo never needs a new download.
-    .onChange(of: undoProtected, initial: true) { _, _ in protectUndoItems() }
-    // Not cleared on disappearing: a list pushed over or covered still has its banner. A stale
-    // entry from a closed Archive only keeps one download until that slot is next used.
-    .onAppear { protectUndoItems() }
-    .searchable(text: $query, prompt: "Search \(archived ? "archive" : "library")")
-    .searchScopes(
-      Binding(get: { scope ?? ownScope }, set: { scope = $0 }), activation: .onSearchPresentation
-    ) {
-      ForEach(LibrarySearchScope.allCases) { Text($0.rawValue).tag($0) }
-    }
-    .task(id: searchKey) {
-      guard searching else {
-        matches = nil
-        return
-      }
-      // A short pause while typing, so fast typing runs one search instead of one per letter.
-      try? await Task.sleep(for: .milliseconds(150))
-      guard !Task.isCancelled else { return }
-      matches = (try? state.store?.search(query)) ?? []
-    }
-    .onChange(of: search.request, initial: true) {
-      guard !archived, let request = search.take(.fill) else { return }
-      (query, collection, scope) = (request.term, "All", nil)
-    }
-    .toolbar {
-      if !collections.isEmpty {
-        ToolbarItem(placement: .topBarTrailing) {
-          Menu {
-            Picker("Collection", selection: $collection) {
-              Text("All Collections").tag("All")
-              ForEach(collections, id: \.self) { Text($0).tag($0) }
+        if showTrashUndo {
+          HStack {
+            Text("Moved to Trash").font(.callout)
+            Spacer()
+            StatusBarButton("Undo") { undoTrash() }
+              .font(.callout.weight(.semibold)).accessibilityLabel("Undo Move to Trash")
+            Button {
+              trashedUndo = nil
+            } label: {
+              Image(systemName: "xmark").frame(minWidth: 44, minHeight: 44)
             }
-          } label: {
-            Image(
-              systemName: collection == "All"
-                ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
+            .accessibilityLabel("Dismiss undo")
           }
-          .accessibilityLabel("Filter by collection")
-          .accessibilityValue(collection == "All" ? "All collections" : collection)
         }
-      }
-    }
-    .libraryStatusBar {
-      if state.readingUndo != nil || state.message != nil || showTrashUndo || showArchiveUndo {
-        VStack(spacing: 8) {
-          if showArchiveUndo, let undo = archiveUndo {
-            HStack {
-              Text(undo.archived ? "Moved to Archive" : "Moved to Library").font(.callout)
-              Spacer()
-              StatusBarButton("Undo") { undoArchive() }
-                .font(.callout.weight(.semibold))
-                .accessibilityLabel(undo.archived ? "Undo Archive" : "Undo Move to Library")
-              Button {
-                archiveUndo = nil
-              } label: {
-                Image(systemName: "xmark").frame(minWidth: 44, minHeight: 44)
-              }
-              .accessibilityLabel("Dismiss undo")
+        if state.readingUndo != nil {
+          HStack {
+            Text("Moved to Archive").font(.callout)
+            Spacer()
+            StatusBarButton("Undo") { state.undoFinishedReading() }
+              .font(.callout.weight(.semibold)).accessibilityLabel("Undo Done Reading")
+            Button {
+              state.dismissReadingUndo()
+            } label: {
+              Image(systemName: "xmark").frame(minWidth: 44, minHeight: 44)
             }
+            .accessibilityLabel("Dismiss undo")
           }
-          if showTrashUndo {
-            HStack {
-              Text("Moved to Trash").font(.callout)
-              Spacer()
-              StatusBarButton("Undo") { undoTrash() }
-                .font(.callout.weight(.semibold)).accessibilityLabel("Undo Move to Trash")
-              Button {
-                trashedUndo = nil
-              } label: {
-                Image(systemName: "xmark").frame(minWidth: 44, minHeight: 44)
-              }
-              .accessibilityLabel("Dismiss undo")
-            }
-          }
-          if state.readingUndo != nil {
-            HStack {
-              Text("Moved to Archive").font(.callout)
-              Spacer()
-              StatusBarButton("Undo") { state.undoFinishedReading() }
-                .font(.callout.weight(.semibold)).accessibilityLabel("Undo Done Reading")
-              Button {
-                state.dismissReadingUndo()
-              } label: {
-                Image(systemName: "xmark").frame(minWidth: 44, minHeight: 44)
-              }
-              .accessibilityLabel("Dismiss undo")
-            }
-          }
-          if let message = state.message {
-            HStack {
-              Text(message).font(.footnote).foregroundStyle(tokens.secondaryInk.color)
-                .lineLimit(2)
-              Spacer()
-              // Retry runs a full sync, so it's offered only for sync and download failures.
-              if retrying {
-                ProgressView().accessibilityLabel("Syncing")
-              } else if state.messageRetryable {
-                StatusBarButton("Retry") {
-                  retrying = true
-                  Task {
-                    try? await state.sync(forceManifest: true)
-                    retrying = false
-                  }
+        }
+        if let message = state.message {
+          HStack {
+            Text(message).font(.footnote).foregroundStyle(tokens.secondaryInk.color)
+              .lineLimit(2)
+            Spacer()
+            // Retry runs a full sync, so it's offered only for sync and download failures.
+            if retrying {
+              ProgressView().accessibilityLabel("Syncing")
+            } else if state.messageRetryable {
+              StatusBarButton("Retry") {
+                retrying = true
+                Task {
+                  try? await state.sync(forceManifest: true)
+                  retrying = false
                 }
-                .font(.footnote.weight(.semibold))
               }
-              Button {
-                state.dismissMessage()
-              } label: {
-                Image(systemName: "xmark").frame(minWidth: 44, minHeight: 44)
-              }
-              .accessibilityLabel("Dismiss message")
+              .font(.footnote.weight(.semibold))
             }
+            Button {
+              state.dismissMessage()
+            } label: {
+              Image(systemName: "xmark").frame(minWidth: 44, minHeight: 44)
+            }
+            .accessibilityLabel("Dismiss message")
           }
         }
       }
     }
-    .sensoryFeedback(.success, trigger: archiveCommits)
-    .alert(
-      "Add to Collection",
-      isPresented: Binding(
-        get: { collectionTarget != nil }, set: { if !$0 { collectionTarget = nil } })
-    ) {
-      TextField("Collection name", text: $collectionName)
-      Button("Add") {
-        if let item = collectionTarget { state.addToCollection(item, name: collectionName) }
-      }
-      Button("Cancel", role: .cancel) {}
+  }
+  private func dropMissingCollection(_ names: [String]) {
+    if collection != "All" && !names.contains(collection) { collection = "All" }
+  }
+  private func dropMissingTopic(_ list: [TopicCount]) {
+    if let chosen = topic, !list.contains(where: { $0.topic == chosen }) { topic = nil }
+  }
+}
+/// The Library's filter menu: collections and the topics suggested in Reading Context notes.
+struct LibraryFilterMenu: View {
+  let collections: [String]
+  let topics: [TopicCount]
+  @Binding var collection: String
+  @Binding var topic: String?
+
+  private var filtering: Bool { collection != "All" || topic != nil }
+  private var description: String {
+    var parts: [String] = []
+    if collection != "All" { parts.append(collection) }
+    if let topic { parts.append("Topic \(topic)") }
+    return parts.isEmpty ? "All articles" : parts.joined(separator: ", ")
+  }
+  var body: some View {
+    let icon: String =
+      filtering ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease"
+    return Menu {
+      collectionPicker
+      topicPicker
+    } label: {
+      Image(systemName: icon)
     }
-    .onChange(of: collections) { _, names in
-      if collection != "All" && !names.contains(collection) { collection = "All" }
+    .accessibilityLabel("Filter")
+    .accessibilityValue(description)
+  }
+  @ViewBuilder private var collectionPicker: some View {
+    if !collections.isEmpty {
+      Picker("Collection", selection: $collection) {
+        Text("All Collections").tag("All")
+        ForEach(collections, id: \.self) { (name: String) in Text(name).tag(name) }
+      }
+    }
+  }
+  @ViewBuilder private var topicPicker: some View {
+    if !topics.isEmpty {
+      Picker(selection: $topic) {
+        Text("All Topics").tag(String?.none)
+        ForEach(topics) { (entry: TopicCount) in
+          Text("\(entry.topic) (\(entry.count))").tag(String?.some(entry.topic))
+        }
+      } label: {
+        Label("Topics", systemImage: "tag")
+      }
+      .pickerStyle(.menu)
     }
   }
 }
@@ -617,6 +694,7 @@ struct ArticleRow: View {
   @Environment(\.themeTokens) private var tokens
   @Environment(\.dynamicTypeSize) private var typeSize
   @ScaledMetric(relativeTo: .title2) private var titleSize = 23
+  @AppStorage(ReadingContextSettings.rowLineKey) private var showsRowLine = true
   let item: ReadingItem
   /// A readable source: "Agent brief", the publisher's name, or the host in lower case without `www.`.
   static func source(_ item: ReadingItem) -> String? {
@@ -651,10 +729,19 @@ struct ArticleRow: View {
     ]
     .compactMap { $0 }.joined(separator: " · ")
   }
+  private var rowLine: String? {
+    guard showsRowLine, !typeSize.isAccessibilitySize else { return nil }
+    return state.notes[item.id]?.rowLine
+  }
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
       Text(item.title).font(.system(size: titleSize, weight: .medium, design: .serif))
         .lineLimit(typeSize.isAccessibilitySize ? nil : 4)
+      // One line from the Reading Context note. Left out at accessibility sizes, where the title
+      // already wraps freely, so those rows don't grow.
+      if let line = rowLine {
+        Text(line).font(.subheadline).foregroundStyle(tokens.secondaryInk.color).lineLimit(1)
+      }
       if !metadata.isEmpty {
         Text(metadata).font(.footnote).foregroundStyle(tokens.secondaryInk.color)
       }
@@ -1420,7 +1507,7 @@ struct SettingsView: View {
           // A larger limit may let waiting articles download now.
           Task { try? await state.sync(forceManifest: true) }
         }
-        if state.localAI.availability.deviceSupportsModel { PrivateCloudSetting() }
+        ReadingContextSettings()
         Section("Background Refresh") {
           Text(
             UIApplication.shared.backgroundRefreshStatus == .available
