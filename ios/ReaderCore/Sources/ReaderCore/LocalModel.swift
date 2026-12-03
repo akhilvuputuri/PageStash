@@ -184,8 +184,11 @@ public enum LocalModelError: Error, Equatable, LocalizedError, Sendable {
   /// The article (or question) is in a language the model doesn't support.
   case unsupportedLanguage
   case refused
-  /// The model is busy with another request or rate-limited.
+  /// The model is busy with another request.
   case busy
+  /// The system is limiting requests, as iOS does to background work (update, 3 December 2026:
+  /// split from `busy`, so unattended notes stop for now instead of blaming the article).
+  case rateLimited
   /// Private Cloud Compute: the per-person daily limit is reached.
   case limitReached
   /// Private Cloud Compute: no connection, or the service is unavailable.
@@ -207,6 +210,7 @@ public enum LocalModelError: Error, Equatable, LocalizedError, Sendable {
       return "Apple Intelligence doesn't support this article's language yet."
     case .refused: return "Apple Intelligence declined this request."
     case .busy: return "Apple Intelligence is busy. Try again in a moment."
+    case .rateLimited: return "Apple Intelligence is limiting requests right now. Try again later."
     case .limitReached: return "Today's Apple Private Cloud Compute limit is used up."
     case .offline: return "Apple's Private Cloud Compute needs an internet connection."
     case .emptyAnswer: return "Apple Intelligence didn't return a usable answer. Try again."

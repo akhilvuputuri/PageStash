@@ -138,6 +138,7 @@ struct LibraryView: View {
                   Label("Imports (\(pendingImports))", systemImage: "tray")
                 }
               }
+              PrepareForOfflineMenuItem()
               Button {
                 showArchive = true
               } label: {
@@ -1532,6 +1533,8 @@ struct SettingsView: View {
             }
           }.disabled(syncing)
         }.readerRowBackground()
+        ChargingNotesSettings()
+        PrepareForOfflineSettings()
         Section {
           NavigationLink("Assistant connections") { ConnectionsView() }
           NavigationLink("Account") { AccountView() }
