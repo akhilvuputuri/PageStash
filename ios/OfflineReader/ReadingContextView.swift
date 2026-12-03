@@ -79,6 +79,7 @@ struct ReadingContextSheet: View {
 
   @ViewBuilder private var content: some View {
     note
+    if partial == nil, let context { ContextTranslationSection(context: context) }
     if let job { progress(job) }
     if let failure {
       Section {

@@ -1013,6 +1013,8 @@ struct ReaderScreen: View {
   @StateObject private var scrollState = ArticleScrollState()
   /// Held, not observed: scrolling updates only `ReaderProgressStatus`, never this body.
   @State private var readingProgress = ReadingProgress()
+  /// Held, not observed, like `readingProgress`; its menu item and banner observe it.
+  @State private var translator = ReaderTranslator()
   @State private var showSettings = false
   let itemID: String
   @AppStorage("readerFontSize") private var fontSize = 20.0
@@ -1100,6 +1102,7 @@ struct ReaderScreen: View {
             Label("Reading Context", systemImage: "sparkles")
           }
         }
+        ReaderTranslateMenuItem(translator: translator)
         if item.status == "bookmark" {
           Button {
             Task { await state.retryImport(item) }
@@ -1216,6 +1219,9 @@ struct ReaderScreen: View {
               if !finished { try? state.store?.recordReadingPosition(item.id, progress) }
             }
             .ignoresSafeArea(edges: .vertical)
+            .readerTranslation(
+              translator, itemID: item.id, url: path, store: state.store, scrollState: scrollState,
+              topInset: chromeInsets.top)
             .accessibilityAction(.magicTap) { scrollState.barsHidden = false }
             .onReceive(
               NotificationCenter.default.publisher(
@@ -1245,7 +1251,8 @@ struct ReaderScreen: View {
             .overlay(alignment: .bottom) {
               ReaderBottomOverlay(
                 itemID: item.id, barsHidden: scrollState.barsHidden, notice: linkNotice,
-                saving: linkNotice == Self.savingNotice, dismiss: dismissLinkNotice)
+                saving: linkNotice == Self.savingNotice, translator: translator,
+                dismiss: dismissLinkNotice)
             }
 
           } else {
@@ -1363,11 +1370,13 @@ struct ReaderBottomOverlay: View {
   let barsHidden: Bool
   let notice: LinkSaveResult?
   let saving: Bool
+  let translator: ReaderTranslator
   let dismiss: () -> Void
   @Environment(\.themeTokens) private var tokens
   var body: some View {
     VStack(spacing: 8) {
       if !barsHidden { ListeningControls(itemID: itemID) }
+      ReaderTranslationBanner(translator: translator, barsHidden: barsHidden)
       if let notice {
         Button(action: dismiss) {
           Label(

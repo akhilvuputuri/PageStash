@@ -286,6 +286,11 @@ extension ArticleWebView.Coordinator {
   /// Anything but a live listen of this page clears the highlight.
   func showListeningCue(_ web: WKWebView) {
     guard !restoring, !web.isLoading, let loaded else { return }
+    // Listen reads the original; a translation on the page has no matching sentence.
+    if parent.scrollState.translatedPosition != nil {
+      web.evaluateJavaScript(Self.listeningScript(["mode": "clear"]))
+      return
+    }
     let player = ListeningPlayer.shared
     let scroll = web.scrollView
     let action = ListeningFollow.action(
@@ -307,6 +312,7 @@ extension ArticleWebView.Coordinator {
   }
   /// How far through the page's text the first line below the top bar is (0 to 1).
   func visibleTextFraction(_ web: WKWebView, _ done: @escaping (Double?) -> Void) {
+    if let translated = parent.scrollState.translatedPosition { return translated(done) }
     guard !restoring, !web.isLoading else {
       done(nil)
       return

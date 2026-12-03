@@ -41,6 +41,12 @@ struct ArticleHeader: Equatable {
   var flush: (() -> Void)?
   /// Measures how far through the text the first line on screen is, for starting to listen there.
   var textPosition: ((@escaping (Double?) -> Void) -> Void)?
+  /// Runs one of the reader's own scripts in the loaded page and returns its result (translation
+  /// uses it, TranslationViews.swift). Nil result while the page loads.
+  var evaluate: ((String, @escaping (Any?) -> Void) -> Void)?
+  /// Set while a translation shows: where Listen starts, measured in the original text, which
+  /// Listen keeps reading. The page doesn't highlight the spoken sentence meanwhile.
+  var translatedPosition: ((@escaping (Double?) -> Void) -> Void)?
   /// Bars recede while reading down and return on scrolling up, a tap, or at either end.
   @Published var barsHidden = false
 }
@@ -240,6 +246,10 @@ struct ArticleWebView: UIViewRepresentable {
     scrollState.textPosition = { [weak web, weak coordinator = context.coordinator] done in
       guard let web, let coordinator else { return done(nil) }
       coordinator.visibleTextFraction(web, done)
+    }
+    scrollState.evaluate = { [weak web] script, done in
+      guard let web, !web.isLoading else { return done(nil) }
+      web.evaluateJavaScript(script) { value, _ in done(value) }
     }
     if context.coordinator.loaded != url {
       context.coordinator.loaded = url
