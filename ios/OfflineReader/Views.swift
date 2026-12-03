@@ -220,6 +220,8 @@ struct LibraryList: View {
     return state.items.contains { $0.id == undo.item.id && $0.archived == undo.archived }
   }
   @State private var collection = "All"
+  /// The chosen topic (from notes' suggested tags), or nil for all.
+  @State private var topic: String?
   @ObservedObject private var search = LibrarySearch.shared
   /// The last item moved to Trash, offered for Undo until the next action or dismissal.
   @State private var trashedUndo: ReadingItem?
@@ -251,6 +253,16 @@ struct LibraryList: View {
           \.collections))
     ).sorted()
   }
+  private var topics: [TopicCount] {
+    LibraryTopics.counts(
+      state.notes,
+      items: state.items.filter { $0.hasPreparedContent && !$0.isTrashed && $0.archived == archived })
+  }
+  private var filterDescription: String {
+    let parts = [collection == "All" ? nil : collection, topic.map { "Topic \($0)" }]
+      .compactMap { $0 }
+    return parts.isEmpty ? "All articles" : parts.joined(separator: ", ")
+  }
   private var ownScope: LibrarySearchScope { archived ? .archive : .library }
   private var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
   /// The scope in effect: the chosen one while searching, otherwise this list's own.
@@ -260,6 +272,7 @@ struct LibraryList: View {
     let query: String
     let titles: Int
     let downloaded: Int
+    let topics: Int
   }
   /// Titles are indexed too, so a renamed or newly synced article runs the search again.
   private var searchKey: SearchKey {
@@ -268,14 +281,21 @@ struct LibraryList: View {
       titles.combine(item.id)
       titles.combine(item.title)
     }
+    var topics = Hasher()
+    for (id, note) in state.notes.sorted(by: { $0.key < $1.key }) {
+      topics.combine(id)
+      topics.combine(note.topics)
+    }
     return SearchKey(
-      query: query, titles: titles.finalize(), downloaded: state.wordCounts.count)
+      query: query, titles: titles.finalize(), downloaded: state.wordCounts.count,
+      topics: topics.finalize())
   }
   private func visibleItems() -> [ReadingItem] {
     let scope = effectiveScope
     return state.items.filter {
       $0.hasPreparedContent && !$0.isTrashed && scope.includes(archived: $0.archived)
         && (collection == "All" || $0.collections.contains(collection))
+        && (topic == nil || state.notes[$0.id]?.topics.contains(topic!) == true)
         // Until the first lookup for a new search finishes, the list stays as it was.
         && (!searching || matches?.contains($0.id) ?? true)
     }
@@ -472,27 +492,40 @@ struct LibraryList: View {
       // A short pause while typing, so fast typing runs one search instead of one per letter.
       try? await Task.sleep(for: .milliseconds(150))
       guard !Task.isCancelled else { return }
-      matches = (try? state.store?.search(query)) ?? []
+      // Topics suggested in Reading Context notes are searchable too.
+      matches = ((try? state.store?.search(query)) ?? [])
+        .union(LibraryTopics.matching(query, notes: state.notes))
     }
     .onChange(of: search.request, initial: true) {
       guard !archived, let request = search.take(.fill) else { return }
-      (query, collection, scope) = (request.term, "All", nil)
+      (query, collection, scope, topic) = (request.term, "All", nil, nil)
     }
     .toolbar {
-      if !collections.isEmpty {
+      if !collections.isEmpty || !topics.isEmpty {
         ToolbarItem(placement: .topBarTrailing) {
           Menu {
-            Picker("Collection", selection: $collection) {
-              Text("All Collections").tag("All")
-              ForEach(collections, id: \.self) { Text($0).tag($0) }
+            if !collections.isEmpty {
+              Picker("Collection", selection: $collection) {
+                Text("All Collections").tag("All")
+                ForEach(collections, id: \.self) { Text($0).tag($0) }
+              }
+            }
+            if !topics.isEmpty {
+              Picker(selection: $topic) {
+                Text("All Topics").tag(String?.none)
+                ForEach(topics) { Text("\($0.topic) (\($0.count))").tag(Optional($0.topic)) }
+              } label: {
+                Label("Topics", systemImage: "tag")
+              }
+              .pickerStyle(.menu)
             }
           } label: {
             Image(
-              systemName: collection == "All"
+              systemName: collection == "All" && topic == nil
                 ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
           }
-          .accessibilityLabel("Filter by collection")
-          .accessibilityValue(collection == "All" ? "All collections" : collection)
+          .accessibilityLabel("Filter")
+          .accessibilityValue(filterDescription)
         }
       }
     }
@@ -586,6 +619,9 @@ struct LibraryList: View {
     .onChange(of: collections) { _, names in
       if collection != "All" && !names.contains(collection) { collection = "All" }
     }
+    .onChange(of: topics) { _, list in
+      if let chosen = topic, !list.contains(where: { $0.topic == chosen }) { topic = nil }
+    }
   }
 }
 struct ArticleRow: View {
@@ -593,6 +629,7 @@ struct ArticleRow: View {
   @Environment(\.themeTokens) private var tokens
   @Environment(\.dynamicTypeSize) private var typeSize
   @ScaledMetric(relativeTo: .title2) private var titleSize = 23
+  @AppStorage(ReadingContextSettings.rowLineKey) private var showsRowLine = true
   let item: ReadingItem
   /// A readable source: "Agent brief", the publisher's name, or the host in lower case without `www.`.
   static func source(_ item: ReadingItem) -> String? {
@@ -631,6 +668,11 @@ struct ArticleRow: View {
     VStack(alignment: .leading, spacing: 6) {
       Text(item.title).font(.system(size: titleSize, weight: .medium, design: .serif))
         .lineLimit(typeSize.isAccessibilitySize ? nil : 4)
+      // One line from the Reading Context note. Left out at accessibility sizes, where the title
+      // already wraps freely, so those rows don't grow.
+      if showsRowLine, !typeSize.isAccessibilitySize, let line = state.notes[item.id]?.rowLine {
+        Text(line).font(.subheadline).foregroundStyle(tokens.secondaryInk.color).lineLimit(1)
+      }
       if !metadata.isEmpty {
         Text(metadata).font(.footnote).foregroundStyle(tokens.secondaryInk.color)
       }
@@ -1391,7 +1433,7 @@ struct SettingsView: View {
           // A larger limit may let waiting articles download now.
           Task { try? await state.sync(forceManifest: true) }
         }
-        if state.localAI.availability.deviceSupportsModel { PrivateCloudSetting() }
+        ReadingContextSettings()
         Section("Background Refresh") {
           Text(
             UIApplication.shared.backgroundRefreshStatus == .available

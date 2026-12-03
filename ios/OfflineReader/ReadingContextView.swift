@@ -30,11 +30,18 @@ struct ReadingContextSheet: View {
   private var job: LocalAI.Job? { ai.job?.itemID == item.id ? ai.job : nil }
   private var busy: Bool { generating || job != nil }
   private var readable: Bool { (try? state.store?.readerURL(item.id)) != nil }
+  /// The note being written, once its summary has started, so the sheet fills in as it streams.
+  private var partial: ReadingContext? {
+    guard let note = job?.partial, !note.summary.isEmpty else { return nil }
+    return note
+  }
 
   var body: some View {
     NavigationStack {
       List {
-        if let context {
+        if let partial {
+          result(partial, writing: true)
+        } else if let context {
           result(context)
         } else if loading {
           Section {
@@ -179,14 +186,31 @@ struct ReadingContextSheet: View {
     }
   }
 
-  @ViewBuilder private func result(_ context: ReadingContext) -> some View {
+  @ViewBuilder private func result(_ context: ReadingContext, writing: Bool = false) -> some View
+  {
     Section {
       Text(context.summary)
     } header: {
       Text("Summary")
     } footer: {
-      Text(footer(context)).foregroundStyle(tokens.secondaryInk.color)
+      if !writing { Text(footer(context)).foregroundStyle(tokens.secondaryInk.color) }
     }.readerRowBackground()
+    if let topics = context.topics, !topics.isEmpty {
+      Section {
+        TopicChips(topics: topics, removable: !writing) { topic in
+          ai.removeTopic(topic, from: current)
+          if let saved = state.localReadingContext(current) { self.context = saved }
+        }
+      } header: {
+        Text("Topics")
+      } footer: {
+        if !writing {
+          Text(
+            "Suggested by Apple Intelligence. Tap a topic to remove it from this article. Find articles by topic with the Library's filter or search."
+          ).foregroundStyle(tokens.secondaryInk.color)
+        }
+      }.readerRowBackground()
+    }
     if let points = context.keyPoints, !points.isEmpty {
       Section("Key Points") {
         ForEach(Array(points.enumerated()), id: \.offset) { _, point in
@@ -350,6 +374,122 @@ struct ReadingContextSheet: View {
   }
 }
 
+/// Suggested topics as chips that wrap. Tapping one offers to remove it from the article.
+struct TopicChips: View {
+  let topics: [String]
+  let removable: Bool
+  let remove: (String) -> Void
+  @Environment(\.themeTokens) private var tokens
+
+  var body: some View {
+    WrappingStack(spacing: 8) {
+      ForEach(topics, id: \.self) { topic in
+        if removable {
+          Menu {
+            Button(role: .destructive) {
+              remove(topic)
+            } label: {
+              Label("Remove “\(topic)”", systemImage: "xmark")
+            }
+          } label: {
+            chip(topic)
+          }
+          .accessibilityLabel("Topic: \(topic)")
+          .accessibilityHint("Shows an option to remove this topic from the article.")
+        } else {
+          chip(topic).accessibilityLabel("Topic: \(topic)")
+        }
+      }
+    }
+    .padding(.vertical, 4)
+  }
+
+  private func chip(_ topic: String) -> some View {
+    Text(topic)
+      .font(.subheadline)
+      .foregroundStyle(tokens.ink.color)
+      .padding(.horizontal, 12)
+      .frame(minHeight: 44)
+      .background(Capsule().fill(tokens.secondaryInk.color.opacity(0.14)))
+      .contentShape(Capsule())
+  }
+}
+
+/// Lays out views in rows, wrapping to the next row when one is full.
+struct WrappingStack: Layout {
+  var spacing: CGFloat = 8
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    let rows = arrange(width: proposal.width ?? .infinity, subviews: subviews)
+    let width = rows.map(\.width).max() ?? 0
+    let height = rows.map(\.height).reduce(0, +) + spacing * CGFloat(max(0, rows.count - 1))
+    return CGSize(width: proposal.width ?? width, height: height)
+  }
+  func placeSubviews(
+    in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+  ) {
+    var y = bounds.minY
+    for row in arrange(width: bounds.width, subviews: subviews) {
+      var x = bounds.minX
+      for index in row.indices {
+        let size = subviews[index].sizeThatFits(.init(width: bounds.width, height: nil))
+        subviews[index].place(
+          at: CGPoint(x: x, y: y), proposal: .init(width: min(size.width, bounds.width), height: size.height))
+        x += min(size.width, bounds.width) + spacing
+      }
+      y += row.height + spacing
+    }
+  }
+  private struct Row {
+    var indices: [Int] = []
+    var width: CGFloat = 0
+    var height: CGFloat = 0
+  }
+  private func arrange(width: CGFloat, subviews: Subviews) -> [Row] {
+    var rows: [Row] = []
+    var row = Row()
+    for index in subviews.indices {
+      let size = subviews[index].sizeThatFits(.init(width: width, height: nil))
+      let itemWidth = min(size.width, width)
+      if !row.indices.isEmpty, row.width + spacing + itemWidth > width {
+        rows.append(row)
+        row = Row()
+      }
+      row.width += (row.indices.isEmpty ? 0 : spacing) + itemWidth
+      row.height = max(row.height, size.height)
+      row.indices.append(index)
+    }
+    if !row.indices.isEmpty { rows.append(row) }
+    return rows
+  }
+}
+
+/// Reading Context in Settings: the Library's one-line summaries (any account with notes) and, on
+/// devices that can run Apple's model, the switch for Apple's Private Cloud Compute.
+struct ReadingContextSettings: View {
+  @EnvironmentObject var state: AppState
+  @ObservedObject private var ai = AppState.shared.localAI
+  @AppStorage(ReadingContextSettings.rowLineKey) private var showsRowLine = true
+  @Environment(\.themeTokens) private var tokens
+  /// `UserDefaults` key for the Library rows' one-line summary. On unless turned off.
+  static let rowLineKey = "libraryRowSummary"
+
+  var body: some View {
+    if ai.availability.deviceSupportsModel || state.readingContextEnabled {
+      Section {
+        Toggle("One-Line Summaries in Library", isOn: $showsRowLine)
+      } header: {
+        Text("Reading Context")
+      } footer: {
+        Text(
+          "Shows one line from an article's Reading Context under its title in the Library, when a note has been written."
+        ).foregroundStyle(tokens.secondaryInk.color)
+      }
+      .readerRowBackground()
+    }
+    if ai.availability.deviceSupportsModel { PrivateCloudSetting() }
+  }
+}
+
 /// The Settings switch for Apple's Private Cloud Compute. Off by default: it sends a long article's
 /// text and the finished-article list off the iPhone, which earlier versions promised never
 /// happened, so the reader opts in (see `PrivateCloudPolicy`).
@@ -384,7 +524,7 @@ struct PrivateCloudSetting: View {
         Text(status).font(.footnote).foregroundStyle(tokens.secondaryInk.color)
       }
     } header: {
-      Text("Reading Context")
+      Text("Apple's Private Cloud")
     } footer: {
       Text(
         "Off by default. When on, long articles that your iPhone would summarize in parts are read whole by Apple's Private Cloud Compute when you open Reading Context or ask about them. Their text and the titles and openings of articles you've marked Done are sent to Apple's servers, which Apple says use them only for your request and don't keep them. Short articles stay on your iPhone, and so does everything when you're offline or past Apple's daily limit."

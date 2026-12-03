@@ -1012,6 +1012,31 @@ Branch `fix/extraction-sandbox`, on `e0ae7f4` (the reviewed head of `fix/backend
 - **Xcode Cloud.** Next Build Number should be 16 after build 15 (0.6.0); `ci_post_clone.sh` refuses the archive if it is lower. The result of the `v0.6.1` tag build is recorded after it finishes.
 - **Not verified before release.** Everything visual and interactive in #76 and #77 (no simulator UI was driven), real Safari/Chrome sharing, VoiceOver, and automatic download removal against a really full limit. The TestFlight build on the owner's iPhone is the first such check.
 
+### Structured Reading Context notes, topics and Library row lines (3 December 2026)
+
+- **Request (reported).** Generate the on-device note with Apple's guided generation instead of parsing free text. Add two to four topic tags per article, searchable and filterable in the Library and removable per article. Add an optional one-line "why read this" under Library rows, with a Settings switch.
+- **Change.**
+  - `LocalLanguageModel` gained `respondNote`/`streamNote` (`NoteRequest` in, `NoteDraft` out). The Apple providers implement them with the `@Generable` structs `GuidedNote` and `GuidedRelatedNote` in `AppleModel.swift`, streamed through `streamResponse(to:generating:options:)` with partial snapshots. Private Cloud Compute does the same with `ContextOptions(includeSchemaInPrompt: true, reasoningLevel: .light)`. The sectioned-text prompt and parser are gone. There's no text fallback, because the framework reports guided generation for every model PageStash uses (measured below). Long articles' part notes are still plain text.
+  - The chunk-then-combine plan, the private-cloud route and fallback, cancellation, one job at a time and the quiet and foreground rules are unchanged. Only the final combining call streams, and only when the caller passes a `partial` handler. `LocalAI` does, because its jobs run only in the foreground. The plain `respondNote` path is there for later background work.
+  - The budget now pays for the schema: instructions 360 → 800 estimated tokens and the answer cap 520 → 700. A tag list gets up to 120. On a 4,096-token window without token counts, an article goes in whole up to about 1,280 estimated tokens (it was about 1,740), with up to 23 history entries (it was 28).
+  - Topics are a field on the main note, not a separate `contentTagging` call (reasons in ARCHITECTURE). The prompt lists the library's existing tags, most used first. The suggestions are lower-cased and capped at four, and an existing tag's spelling is reused when one matches. They're stored with the note as optional `topics` and `removedTopics` (device only, no server or sync change), and the gist as optional `gist`. Older notes and server notes still decode.
+  - The sheet fills in as the note streams. It shows topics as chips; tapping one offers Remove, and a regenerated note keeps the removal.
+  - Library search also matches topics. The filter menu gains a **Topics** submenu with counts, and the button now shows whenever there are collections or topics.
+  - Library rows show one line from the note (its gist, or an older note's first summary sentence). The line is truncated to one line, hidden at accessibility sizes and behind **Settings → Reading Context → One-Line Summaries in Library** (on by default). The Private Cloud switch moved under its own **Apple's Private Cloud** heading.
+  - No Info.plist, entitlement, signing, server or project-generator change. No new source file in the app target; `Topics.swift` is in ReaderCore.
+- **Checks (tested, Xcode 27.2 on macOS 27.2.1).**
+  - ReaderCore `swift test`: 118 tests pass (108 before plus new ones). The new tests cover note resolution, streamed partial notes against the plain path, the clipped tag vocabulary, an empty summary, topic tidying and reuse, counts, search and removal across regeneration, row lines, and older notes and digests through the store.
+  - The unsigned device and simulator `xcodebuild` builds succeed. So does `ci_post_clone.sh` (the project matches the generator). Headless `xcodebuild test` on the iPhone 17 / iOS 27.2 simulator: 35 tests passed, 0 failed.
+- **Measured on this Mac.**
+  - `SystemLanguageModel.default.availability` is still `unavailable(modelNotReady)`, `contextSize` reads 0, and so does the `contentTagging` model. A guided `respond(generating: GuidedNote.self)` from a command-line probe threw "The model is not available."
+  - `capabilities.contains(.guidedGeneration)` is true for the default model, the content-tagging model and `PrivateCloudComputeLanguageModel` (an unentitled probe).
+  - JSON-encoded schema sizes: `GuidedNote` 661 characters, `GuidedRelatedNote` 1,610.
+- **Not verified.**
+  - Anything against the real model: whether guided generation fits the window with these budgets, latency, output quality, tag quality and consistency, gist quality, guardrails and streaming behaviour.
+  - How the framework renders the schema in the prompt, and so its real token cost.
+  - The sheet, chips, filter menu and row line on a simulator or device. No UI was driven; this needs a phone with Apple Intelligence ready.
+  - Builds with Xcode 16.4 or 26.x. CI is the first check of the gating.
+
 ## Not yet tested
 
 - On-device Reading Context against Apple's real on-device model: prompt fit, part sizes, parse success, output quality, guardrail refusals, injection resistance, latency per note and question answers. The development Mac reported `modelNotReady` throughout 12 November 2026.

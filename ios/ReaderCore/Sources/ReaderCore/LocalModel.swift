@@ -34,6 +34,64 @@ public protocol LocalLanguageModel: Sendable {
   /// to date, not a delta).
   func stream(instructions: String, prompt: String, maxResponseTokens: Int)
     -> AsyncThrowingStream<String, Error>
+  /// The reading-context note as structured fields, by guided generation (Apple's `@Generable`
+  /// schema in the app) in a fresh session. Not streamed, so it suits background work, where
+  /// Apple advises against streaming. Throws `LocalModelError` (or `CancellationError`).
+  func respondNote(_ request: NoteRequest) async throws -> NoteDraft
+  /// Like `respondNote`, but yields the note so far as it is generated (each element is the whole
+  /// partial note, not a delta), so a sheet can fill in progressively.
+  func streamNote(_ request: NoteRequest) -> AsyncThrowingStream<NoteDraft, Error>
+}
+
+/// One call for a reading-context note: the instructions and prompt (`LocalPrompts`), whether the
+/// prompt lists finished articles (which selects the schema with Builds On, Already Covered and
+/// New Here), and the answer cap.
+public struct NoteRequest: Equatable, Sendable {
+  public let instructions: String
+  public let prompt: String
+  public let relatesToHistory: Bool
+  public let maxResponseTokens: Int
+  public init(instructions: String, prompt: String, relatesToHistory: Bool, maxResponseTokens: Int)
+  {
+    self.instructions = instructions
+    self.prompt = prompt
+    self.relatesToHistory = relatesToHistory
+    self.maxResponseTokens = maxResponseTokens
+  }
+}
+
+/// A note as the model generated it, before it is checked: references are the finished articles'
+/// list numbers (R1 is 1) and nothing is clipped yet. Every field is optional because a streamed
+/// note arrives field by field. `LocalNote.resolve` turns it into stored fields.
+public struct NoteDraft: Equatable, Sendable {
+  public struct Reference: Equatable, Sendable {
+    public var article: Int?
+    public var note: String?
+    public init(article: Int?, note: String?) {
+      self.article = article
+      self.note = note
+    }
+  }
+  public var summary: String?
+  public var keyPoints: [String]?
+  public var buildsOn: [Reference]?
+  public var alreadyCovered: [Reference]?
+  public var newHere: [String]?
+  public var whyRead: String?
+  public var topics: [String]?
+  public init(
+    summary: String? = nil, keyPoints: [String]? = nil, buildsOn: [Reference]? = nil,
+    alreadyCovered: [Reference]? = nil, newHere: [String]? = nil, whyRead: String? = nil,
+    topics: [String]? = nil
+  ) {
+    self.summary = summary
+    self.keyPoints = keyPoints
+    self.buildsOn = buildsOn
+    self.alreadyCovered = alreadyCovered
+    self.newHere = newHere
+    self.whyRead = whyRead
+    self.topics = topics
+  }
 }
 
 extension LocalLanguageModel {

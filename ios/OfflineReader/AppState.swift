@@ -46,6 +46,12 @@ import SwiftUI
   @Published var readingContextEnabled = false
   /// Apple's on-device model, for reading context and article questions on any account.
   let localAI = LocalAI()
+  /// Saved notes' one-line gists and topics for the items' current content, for Library rows,
+  /// search and the Topics filter.
+  @Published private(set) var notes: [String: NoteDigest] = [:]
+  func reloadNotes() {
+    notes = LibraryTopics.current((try? store?.noteDigests()) ?? [:], items: items)
+  }
   @Published var sharingMessage: String?
   private var shareStore: SharedSaveStore?
   @Published var lastSync: String =
@@ -136,6 +142,7 @@ import SwiftUI
       items = try store?.items() ?? []
       readingUndo = try store?.readingUndo()
       wordCounts = try store?.wordCounts() ?? [:]
+      reloadNotes()
       SystemIntegration.update(items: items) { item in
         (try? self.store?.readingPosition(item.id)) ?? item.progress
       }
@@ -679,7 +686,9 @@ import SwiftUI
             keyPoints: onDeviceNote
               ? ["Fewer status indicators make a library calmer", "Undo replaces confirmation dialogs"]
               : nil,
-            historyTotal: onDeviceNote ? 1 : nil, excerpted: onDeviceNote ? true : nil
+            historyTotal: onDeviceNote ? 1 : nil, excerpted: onDeviceNote ? true : nil,
+            gist: onDeviceNote ? "A short case for reading without badges and alerts." : nil,
+            topics: onDeviceNote ? ["calm technology", "reading habits", "notifications"] : nil
           ))
         self.store = store
         self.session = Session(token: "synthetic-preview-session", ownerId: UUID().uuidString)
