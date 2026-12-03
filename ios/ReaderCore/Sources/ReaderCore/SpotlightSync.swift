@@ -5,7 +5,16 @@ import Foundation
 /// the app applies a plan with Core Spotlight and records the result.
 public enum SpotlightSync {
   /// Bumped when what is indexed per article changes; existing installs then re-index once.
-  public static let version = "v3"
+  /// v4 (3 December 2026): adds the date the article was saved (`addedDate`), which Spotlight's
+  /// search tool for Apple's models can filter on ("what did I save last week about …").
+  public static let version = "v4"
+  /// When the article was saved, from its ISO 8601 `capturedAt` (with or without fractional
+  /// seconds). Nil when it doesn't parse.
+  public static func addedDate(_ item: ReadingItem) -> Date? {
+    let fractional = ISO8601DateFormatter()
+    fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    return fractional.date(from: item.capturedAt) ?? ISO8601DateFormatter().date(from: item.capturedAt)
+  }
   /// Articles Spotlight shows: prepared and not in Trash (or deleted).
   public static func visible(_ items: [ReadingItem]) -> [ReadingItem] {
     items.filter { $0.hasPreparedContent && !$0.isTrashed && !$0.deleted }

@@ -342,5 +342,10 @@ struct ReaderShortcuts: AppShortcutsProvider {
       intent: MarkDoneReadingIntent(),
       phrases: ["Mark done reading in \(.applicationName)", "I'm done reading in \(.applicationName)"],
       shortTitle: "Done Reading", systemImageName: "checkmark.circle")
+    // Ask Your Library (3 December 2026), in AskLibraryIntent.swift. Siri asks for the question.
+    AppShortcut(
+      intent: AskLibraryIntent(),
+      phrases: ["Ask \(.applicationName)", "Ask my articles in \(.applicationName)"],
+      shortTitle: "Ask PageStash", systemImageName: "sparkles")
   }
 }

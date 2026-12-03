@@ -1077,6 +1077,26 @@ Branch `fix/extraction-sandbox`, on `e0ae7f4` (the reviewed head of `fix/backend
   - `ci_post_clone.sh`: passed.
   - Rebuilt with both type-check thresholds at 100 ms: nothing in a file this PR touches is flagged. The pre-existing `ReaderScreen.body` (138 ms) and `ShareSaveView.body` (150 ms) remain. Whether Xcode 16.4 now compiles is for CI to show.
 
+### Ask Your Library and Ask PageStash (3 December 2026)
+
+- **Request (reported).** Ask a question across all saved articles and get a short answer that cites the articles it used, each tappable. On-device on iOS 26 and later; on iOS 27 also let the model search the app's Spotlight index with `SpotlightSearchTool`. An App Intent "Ask PageStash". No Private Cloud Compute.
+- **Change.**
+  - ReaderCore `LibraryQuestion.swift`: candidates from a new ranked FTS5 query (`LocalStore.rankedSearch`, any content word, BM25 with titles weighted 3×) plus note topics and gists; passages from up to four articles scored together (the BM25 scorer is now shared, `ArticleQuestion.scores`, behaviour unchanged), each article's best passage first, every passage under its numbered article; the prompt; follow-up turns (last three within 450 estimated tokens); citation checks (`resolve`). Budget on a 4,096-token window: (4096 − 300 answer − 450 overhead) × 0.6 = 2,007 estimated tokens of passages, 0.35 (1,171) on overflow.
+  - `LocalLanguageModel.streamCitedAnswer` (`CitedAnswerRequest` → `CitedAnswerDraft`), with a default that streams plain text and so shows as uncited. The on-device provider uses the new `@Generable GuidedCitedAnswer { answer; sources: [Int] (≤ 4) }`. Its JSON schema measured 405 characters.
+  - iOS 27 (`LibrarySpotlight.swift`, `compiler(>=6.4)` and `#available(iOS 27)`): only when local matching is weak, a tool session with `SpotlightSearchTool` (`.focused(.documents(…))`, `.compact`, CoreSpotlight source, at most 8 results) finds article IDs from `searchResults`, which go first into the same passages and citation checks. Throws or empty results fall back to the baseline. **The baseline is the default** on every system, because it alone builds the prompt and checked citations and the tool path costs a second model call that has never run. Spotlight index v4 adds `addedDate`; existing installs re-index once.
+  - App: `LocalAI.askLibrary` (new file, uses `hold`/`release` so quiet note work pauses), the **Ask Your Library** sheet (Library **…** menu, shown when the device supports Apple Intelligence; bottom composer, streaming answer, Sources rows that open the article and show the passage used, follow-ups, unavailable/nothing-found/uncited states and the on-device privacy line), and **Ask PageStash** (`.requiresAuthentication`, dialog naming sources, snippet whose sources open the article, eighth App Shortcut; added to the sign-out donation clearing). No `@AppIntent(.tool)`.
+  - No Info.plist, entitlement, signing, version or server change. The project was regenerated for four new app files.
+- **Checks (tested, Xcode 27.2 on macOS 27.2.1).**
+  - ReaderCore `swift test`: 151 passed (19 new). The scripted model covers candidate ranking, follow-up retrieval, weak-match detection, multi-article passage selection within budget, gist and opening fallbacks, the budget arithmetic, turn trimming, citation validation (out-of-range, repeated, invented and "don't say" answers), streaming to a complete cited answer, the overflow retry, nothing-found without a model call, the plain-text default and the ranked FTS query against a real store.
+  - Unsigned device and simulator `xcodebuild` builds succeed (simulator also from a clean derived-data folder). Headless `xcodebuild test` on the iPhone 17e / iOS 27.2 simulator: 37 passed, 0 failed. `ci_post_clone.sh`: passed.
+- **Measured on this Mac.** `SystemLanguageModel.default.availability` is still `unavailable(modelNotReady)`, so no real answer was generated.
+- **Not verified.**
+  - Anything against the real model: answer quality, whether it cites the right sources, the real token cost of the schema, latency, guardrails.
+  - The Spotlight tool path: whether `.focused(.documents)` with these attributes returns our articles on device, whether all `searchResults` replies arrive before the 200 ms drain ends, and how much of the window the tool's output uses.
+  - Ask PageStash from Siri with the app in the background (it streams; Apple advises against streaming in the background).
+  - The sheet and snippet on a simulator or device (no UI was driven), and builds with Xcode 16.4 or 26.x (CI is the first check of the gating).
+  - Opening a citation at its passage is not implemented: the reader opens the article at its own position.
+
 ## Not yet tested
 
 - On-device Reading Context against Apple's real on-device model: prompt fit, part sizes, parse success, output quality, guardrail refusals, injection resistance, latency per note and question answers. The development Mac reported `modelNotReady` throughout 12 November 2026.

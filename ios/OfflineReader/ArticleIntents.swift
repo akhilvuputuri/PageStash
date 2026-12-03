@@ -25,11 +25,14 @@ struct ArticleEntity: AppEntity {
   @Property(title: "Done Reading") var isFinished: Bool
   /// Source, author and Archived, as Spotlight shows them under the title.
   let details: String
+  /// When it was saved, for Spotlight's `addedDate` (3 December 2026).
+  let added: Date?
 
   init(_ item: ReadingItem) {
     id = item.id
     details = [ArticleRow.source(item), item.author, item.archived ? "Archived" : nil]
       .compactMap { $0 }.joined(separator: " · ")
+    added = SpotlightSync.addedDate(item)
     title = item.title
     source = ArticleRow.source(item)
     author = item.author
@@ -63,6 +66,9 @@ extension ArticleEntity {
     attributes.publishers = source.map { [$0] }
     attributes.url = link
     attributes.textContent = excerpt
+    // Update, 3 December 2026: the saved date, which Spotlight's search tool for Apple's models
+    // (Ask Your Library on iOS 27) can filter on. Indexed from SpotlightSync v4.
+    attributes.addedDate = added
     return attributes
   }
 }
@@ -276,6 +282,7 @@ struct MarkDoneReadingIntent: AppIntent {
     var types: [any AppIntent.Type] = [
       OpenArticleIntent.self, WhatToReadNextIntent.self, GetReadingContextIntent.self,
       MarkDoneReadingIntent.self, ContinueReadingIntent.self, SaveLinkIntent.self,
+      AskLibraryIntent.self,
     ]
     #if compiler(>=6.4)
       if #available(iOS 27.0, *) { types.append(SearchLibraryIntent.self) }
