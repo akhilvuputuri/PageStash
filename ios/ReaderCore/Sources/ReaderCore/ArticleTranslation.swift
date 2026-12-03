@@ -150,6 +150,56 @@ public enum ArticleTranslation {
     return (normalized(source), normalized(target))
   }
 
+  /// Identifiers to try for a language, most specific first: as given ("en-SG", "pt-PT",
+  /// "zh-TW"), then the language alone, with its script only where the language is written in
+  /// more than one ("en", "pt", "zh-Hant"). Apple's availability check may know only the latter.
+  public static func candidates(_ identifier: String) -> [String] {
+    let full = normalized(identifier)
+    let (code, script) = languageAndScript(full)
+    guard !code.isEmpty else { return [full] }
+    // A four-letter subtag is a script ("zh-Hans-CN").
+    let explicitScript = full.split(separator: "-").dropFirst().contains {
+      $0.count == 4 && $0.allSatisfy(\.isLetter)
+    }
+    let multiScript: Set<String> = ["zh", "sr", "uz", "pa", "az", "bs", "mn"]
+    let base = (explicitScript || multiScript.contains(code)) && script != nil
+      ? "\(code)-\(script!)" : code
+    return base.caseInsensitiveCompare(full) == .orderedSame ? [full] : [full, base]
+  }
+
+  /// Source and target identifiers to try with the availability check, in order: both as given
+  /// first, then the target's language alone (a phone set to a regional English), then the
+  /// source's, then both. The first pair Apple doesn't report unsupported is used.
+  public static func pairCandidates(source: String, target: String) -> [(source: String, target: String)] {
+    var result: [(source: String, target: String)] = []
+    for s in candidates(source) {
+      for t in candidates(target) where !result.contains(where: { $0.source == s && $0.target == t }) {
+        result.append((s, t))
+      }
+    }
+    // Order: (full, full), (full, base), (base, full), (base, base).
+    return result
+  }
+
+  /// The parts of a Reading Context note that the sheet's Translate button translates, with
+  /// stable identifiers: the summary, each key point and the one-line gist, when they have text.
+  public static func noteParts(_ note: ReadingContext) -> [(id: String, text: String)] {
+    var parts: [(id: String, text: String)] = [("summary", note.summary)]
+    for (index, point) in (note.keyPoints ?? []).enumerated() { parts.append(("point\(index)", point)) }
+    if let gist = note.gist { parts.append(("gist", gist)) }
+    return parts.filter { needsTranslation($0.text) }
+  }
+
+  /// What the sheet offers for a note: from the note's detected language into the first of the
+  /// person's languages, or nil when they match or the language can't be told.
+  public static func noteOffer(_ note: ReadingContext, preferred: [String]) -> (
+    source: String, target: String
+  )? {
+    offer(
+      source: detectLanguage(noteParts(note).map(\.text).joined(separator: "\n")),
+      preferred: preferred)
+  }
+
   /// A language's name for display ("French"), in the given locale.
   public static func name(_ identifier: String, locale: Locale = .current) -> String {
     let normalized = normalized(identifier)

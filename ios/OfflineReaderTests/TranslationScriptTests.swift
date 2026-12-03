@@ -34,6 +34,8 @@ import XCTest
       <p id="link">Un <a href="https://example.com">lien</a> ici.</p>
       <pre><code>let x = 1</code></pre>
       <p>Du <code>code</code> en ligne.</p>
+      <p id="br">Ligne   un<br>Ligne deux</p>
+      <p><code>npm install reader</code> :</p>
       <ul><li><p>Premier</p></li><li>Second</li></ul>
       <figure><img id="pic" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="><figcaption>Légende</figcaption></figure>
       <p id="mixed"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">Avec image</p>
@@ -55,18 +57,23 @@ import XCTest
     XCTAssertEqual(
       texts,
       [
-        "Titre", "Un lien ici.", "Du code en ligne.", "Premier", "Second", "Légende",
+        "Titre", "Un lien ici.", "Du code en ligne.", "Ligne un\nLigne deux", "Premier", "Second",
+        "Légende",
         "Avec image", "Cellule", "42",
       ])
     let originalLink = try await html(web, "#link")
     let applied = try await evaluate(
       web,
-      ["mode": "apply", "lang": "en", "top": 0, "items": [[1, "A link here."], [6, "With image"]]])
+      ["mode": "apply", "lang": "en", "top": 0, "items": [[1, "A link here."], [7, "With image"], [3, "Line one\nLine two"]]])
     XCTAssertEqual(applied as? Bool, true)
     let translatedLink = try await html(web, "#link")
     XCTAssertEqual(translatedLink, "A link here.")
     let lang = try await run(web, "document.querySelector('#link').lang") as? String
     XCTAssertEqual(lang, "en")
+    let lines = try await run(
+      web, "[document.querySelector('#br').textContent, document.querySelector('#br').style.whiteSpace]")
+      as? [String]
+    XCTAssertEqual(lines, ["Line one\nLine two", "pre-line"])
     let mixed = try await html(web, "#mixed")
     XCTAssertTrue(mixed?.hasPrefix("<img") == true && mixed?.hasSuffix("With image") == true)
     // Extracting again still gives the original text, for the cache fingerprint.
@@ -81,6 +88,10 @@ import XCTest
     let restoredLang = try await run(
       web, "document.querySelector('#link').hasAttribute('lang')") as? Bool
     XCTAssertEqual(restoredLang, false)
+    let restoredBreak = try await run(
+      web, "[document.querySelector('#br').innerHTML, document.querySelector('#br').style.whiteSpace]")
+      as? [String]
+    XCTAssertEqual(restoredBreak, ["Ligne   un<br>Ligne deux", ""])
     let code = try await html(web, "pre")
     XCTAssertEqual(code, "<code>let x = 1</code>")
   }

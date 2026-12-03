@@ -88,4 +88,38 @@ final class ArticleTranslationTests: XCTestCase {
       ArticleTranslation.originalFraction(.init(block: 2, within: 7), texts: texts), 1)
     XCTAssertEqual(ArticleTranslation.originalFraction(.init(block: 0, within: 0.5), texts: []), 0)
   }
+
+  func testRegionalLanguagesFallBackToTheLanguageAlone() {
+    XCTAssertEqual(ArticleTranslation.candidates("en-SG"), ["en-SG", "en"])
+    XCTAssertEqual(ArticleTranslation.candidates("en_IN"), ["en-IN", "en"])
+    XCTAssertEqual(ArticleTranslation.candidates("pt-PT"), ["pt-PT", "pt"])
+    XCTAssertEqual(ArticleTranslation.candidates("fr"), ["fr"])
+    XCTAssertEqual(ArticleTranslation.candidates("zh-TW"), ["zh-TW", "zh-Hant"])
+    XCTAssertEqual(ArticleTranslation.candidates("zh-Hans-CN"), ["zh-Hans-CN", "zh-Hans"])
+    XCTAssertEqual(ArticleTranslation.candidates("zh-Hans"), ["zh-Hans"])
+    let pairs = ArticleTranslation.pairCandidates(source: "pt-PT", target: "en-SG")
+    XCTAssertEqual(pairs.map { "\($0.source)>\($0.target)" }, ["pt-PT>en-SG", "pt-PT>en", "pt>en-SG", "pt>en"])
+    XCTAssertEqual(
+      ArticleTranslation.pairCandidates(source: "fr", target: "en").map { "\($0.source)>\($0.target)" },
+      ["fr>en"])
+  }
+
+  func testNotePartsAndOffer() {
+    let note = ReadingContext(
+      itemId: "a", contentVersion: 1, generatedAt: "", model: "apple-on-device", historyCount: 0,
+      summary:
+        "Le chat dort sur le canapé pendant que la pluie tombe doucement sur la ville endormie.",
+      keyPoints: ["La pluie tombe sur la ville.", "  ", "Le chat dort toujours."],
+      gist: "Un chat et la pluie.")
+    XCTAssertEqual(
+      ArticleTranslation.noteParts(note).map(\.id), ["summary", "point0", "point2", "gist"])
+    XCTAssertEqual(ArticleTranslation.noteOffer(note, preferred: ["en-GB"])?.source, "fr")
+    XCTAssertEqual(ArticleTranslation.noteOffer(note, preferred: ["en-GB"])?.target, "en-GB")
+    XCTAssertNil(ArticleTranslation.noteOffer(note, preferred: ["fr-CA"]))
+    let english = ReadingContext(
+      itemId: "b", contentVersion: 1, generatedAt: "", model: "apple-on-device", historyCount: 0,
+      summary: "The cat sleeps on the sofa while the rain falls gently over the sleeping city.")
+    XCTAssertNil(ArticleTranslation.noteOffer(english, preferred: ["en-US"]))
+    XCTAssertEqual(ArticleTranslation.noteParts(english).map(\.id), ["summary"])
+  }
 }

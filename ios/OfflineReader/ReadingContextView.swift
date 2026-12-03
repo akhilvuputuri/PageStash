@@ -24,6 +24,7 @@ struct ReadingContextSheet: View {
   @State private var answerFailure: String?
   @State private var asking: Task<Void, Never>?
   @FocusState private var questionFocused: Bool
+  @StateObject private var noteTranslator = NoteTranslator()
 
   private var current: ReadingItem { state.items.first { $0.id == item.id } ?? item }
   private var onDevice: Bool { ai.isAvailable }
@@ -39,6 +40,7 @@ struct ReadingContextSheet: View {
   var body: some View {
     NavigationStack {
       List { content }
+      .noteTranslation(noteTranslator, note: partial == nil ? context : nil)
       .readerFormBackground()
       .navigationTitle("Reading Context")
       .navigationBarTitleDisplayMode(.inline)
@@ -79,7 +81,7 @@ struct ReadingContextSheet: View {
 
   @ViewBuilder private var content: some View {
     note
-    if partial == nil, let context { ContextTranslationSection(context: context) }
+    if partial == nil, let context { NoteTranslationSection(translator: noteTranslator, note: context) }
     if let job { progress(job) }
     if let failure {
       Section {

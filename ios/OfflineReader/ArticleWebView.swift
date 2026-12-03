@@ -47,6 +47,8 @@ struct ArticleHeader: Equatable {
   /// Set while a translation shows: where Listen starts, measured in the original text, which
   /// Listen keeps reading. The page doesn't highlight the spoken sentence meanwhile.
   var translatedPosition: ((@escaping (Double?) -> Void) -> Void)?
+  /// Called when the article finishes loading in the web view, first time or again.
+  var onPageLoad: (() -> Void)?
   /// Bars recede while reading down and return on scrolling up, a tap, or at either end.
   @Published var barsHidden = false
 }
@@ -301,6 +303,7 @@ struct ArticleWebView: UIViewRepresentable {
       """
     init(_ parent: ArticleWebView) { self.parent = parent }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+      parent.scrollState.onPageLoad?()
       present(webView, progress: parent.progress)
     }
     func present(_ web: WKWebView, progress: Double) {

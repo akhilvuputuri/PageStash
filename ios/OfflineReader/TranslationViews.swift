@@ -49,17 +49,20 @@ import SwiftUI
   private var texts: [String]?
   private var translations: [Int: String] = [:]
   private var cached: ArticleTranslation.Stored?
-  private var stopRequested = false
+  /// Changes whenever a run must stop applying its results: Translate, Show Original, Cancel, a
+  /// failure, a new page. Each run keeps the value it started with.
+  private var generation = 0
 
   /// Decides whether to offer Translate for the article at `url`. Runs again for new content.
   func prepare(itemID: String, url: URL, store: LocalStore?, scrollState: ArticleScrollState) async
   {
     self.scrollState = scrollState
+    scrollState.onPageLoad = { [weak self] in self?.pageLoaded() }
     guard url != self.url else { return }
     self.itemID = itemID
     self.url = url
     self.store = store
-    stopRequested = true
+    generation += 1
     phase = .original
     offer = nil
     texts = nil
@@ -76,20 +79,40 @@ import SwiftUI
       guard
         let pair = ArticleTranslation.offer(source: source, preferred: Locale.preferredLanguages)
       else { return }
-      let status = await LanguageAvailability().status(
-        from: Locale.Language(identifier: pair.source),
-        to: Locale.Language(identifier: pair.target))
-      guard url == self.url, status != .unsupported else { return }
-      offer = Offer(source: pair.source, target: pair.target, installed: status == .installed)
-      cached = try? store?.translation(itemID, source: pair.source, target: pair.target)
+      // Regional identifiers (en-SG, pt-PT) may be unknown to the check; try the language alone.
+      let availability = LanguageAvailability()
+      for candidate in ArticleTranslation.pairCandidates(source: pair.source, target: pair.target) {
+        let status = await availability.status(
+          from: Locale.Language(identifier: candidate.source),
+          to: Locale.Language(identifier: candidate.target))
+        guard url == self.url else { return }
+        if status != .unsupported {
+          offer = Offer(
+            source: candidate.source, target: candidate.target, installed: status == .installed)
+          cached = try? store?.translation(
+            itemID, source: candidate.source, target: candidate.target)
+          return
+        }
+      }
     #endif
+  }
+
+  /// The web view loaded the article again (it was recreated or reloaded): the page shows the
+  /// original and the page script's state is gone. Translations made so far stay in memory, so
+  /// Translate shows them again at once.
+  private func pageLoaded() {
+    texts = nil
+    guard phase != .original else { return }
+    generation += 1
+    phase = .original
+    scrollState?.translatedPosition = nil
   }
 
   /// Shows the translation: at once from what is translated or saved, then asks for a session for
   /// the rest.
   func translate() {
     guard offer != nil, !isTranslating else { return }
-    stopRequested = false
+    generation += 1
     readTexts { [weak self] texts in
       guard let self, let texts else {
         self?.phase = .failed("Couldn't read this article's text to translate it.")
@@ -112,7 +135,7 @@ import SwiftUI
 
   /// Stops translating, or hides the translation, and shows the original text.
   func showOriginal() {
-    stopRequested = true
+    generation += 1
     phase = .original
     scrollState?.translatedPosition = nil
     run(["mode": "original", "top": topInset])
@@ -128,27 +151,34 @@ import SwiftUI
     @available(iOS 18.0, *)
     func run(_ session: TranslationSession) async {
       guard isTranslating, let texts, let offer else { return }
+      let current = generation
+      let page = url
       let pending = ArticleTranslation.pending(texts, translated: translations)
       let total = translations.count + pending.count
       do {
         for batch in ArticleTranslation.batches(pending) {
-          guard !stopRequested, !Task.isCancelled else { return }
+          guard current == generation, !Task.isCancelled else { return }
+          // Another run may have translated these meanwhile.
+          let batch = batch.filter { translations[$0.index] == nil }
+          guard !batch.isEmpty else { continue }
           let requests = batch.map {
             TranslationSession.Request(sourceText: $0.text, clientIdentifier: String($0.index))
           }
           let responses = try await session.translations(from: requests)
-          guard !stopRequested, !Task.isCancelled, texts == self.texts else { return }
           var done: [Int: String] = [:]
           for response in responses {
             if let index = response.clientIdentifier.flatMap(Int.init) {
               done[index] = response.targetText
             }
           }
+          // A batch that returns after Stop or Show Original is kept for next time, not shown.
+          guard page == url else { return }
           translations.merge(done) { $1 }
+          guard current == generation, !Task.isCancelled else { return }
           apply(done)
           phase = .translating(done: translations.count, total: total)
         }
-        guard !stopRequested else { return }
+        guard current == generation else { return }
         phase = .translated
         try? store?.saveTranslation(
           ArticleTranslation.Stored(
@@ -158,9 +188,11 @@ import SwiftUI
         self.offer = Offer(source: offer.source, target: offer.target, installed: true)
       } catch {
         // Cancelled because the session was replaced or the reader closed: nothing to report.
-        guard !stopRequested, !(error is CancellationError && Task.isCancelled) else { return }
+        guard current == generation, !(error is CancellationError && Task.isCancelled) else {
+          return
+        }
         // What was translated stays in memory, so trying again sends only the rest.
-        stopRequested = true
+        generation += 1
         scrollState?.translatedPosition = nil
         run(["mode": "original", "top": topInset])
         phase = .failed(Self.message(for: error, offer: offer))
@@ -234,7 +266,9 @@ import SwiftUI
   }
 
   /// The page side. Blocks are the innermost paragraphs, headings, list items, quotes, captions,
-  /// table cells and text-only divs outside the reader's header and footer and outside code.
+  /// table cells and text-only divs outside the reader's header and footer and outside code,
+  /// except blocks that are mostly inline code. Line breaks are kept as newlines (shown with
+  /// `white-space: pre-line`). Inline code in a translated block is translated as text.
   /// A translated block's content becomes its translation as plain text (images kept); its
   /// original nodes are kept for Show Original. Each change keeps the block at the top of the
   /// screen in place (by block and fraction through it, not by pixels) and resets the listening
@@ -252,8 +286,21 @@ import SwiftUI
       if (!t || (t.blocks.length && !t.blocks[0].isConnected)) {
         const skip = [window[Symbol.for('OfflineReader.articleHeader')], window[Symbol.for('OfflineReader.articleFooter')]].filter(Boolean);
         const sel = 'p,h1,h2,h3,h4,h5,h6,li,blockquote,figcaption,caption,td,th,dt,dd,div';
-        const blocks = Array.from(body.querySelectorAll(sel)).filter(el => !skip.some(s => s.contains(el)) && !el.closest('pre,code') && !el.querySelector(sel));
-        t = {blocks, texts: blocks.map(el => el.textContent.replace(/\\s+/g, ' ').trim()), orig: blocks.map(() => null), attrs: blocks.map(() => null)};
+        // Line breaks (<br>) stay as newlines; other whitespace collapses.
+        const textOf = el => {
+          let s = '';
+          const walk = n => { if (n.nodeType === 3) s += n.nodeValue; else if (n.nodeName === 'BR') s += '\\n'; else n.childNodes.forEach(walk); };
+          walk(el);
+          return s.split('\\n').map(line => line.replace(/\\s+/g, ' ').trim()).join('\\n').trim();
+        };
+        // A block that is mostly code (code, kbd, samp) stays as it is.
+        const mostlyCode = el => {
+          const all = el.textContent.replace(/\\s+/g, '').length;
+          const code = Array.from(el.querySelectorAll('code,kbd,samp')).filter(c => !c.parentElement.closest('code,kbd,samp')).reduce((n, c) => n + c.textContent.replace(/\\s+/g, '').length, 0);
+          return all > 0 && code * 2 >= all;
+        };
+        const blocks = Array.from(body.querySelectorAll(sel)).filter(el => !skip.some(s => s.contains(el)) && !el.closest('pre,code') && !el.querySelector(sel) && !mostlyCode(el));
+        t = {blocks, texts: blocks.map(textOf), orig: blocks.map(() => null), attrs: blocks.map(() => null)};
         window[K] = t;
       }
       if (p.mode === 'extract') return t.texts;
@@ -269,17 +316,18 @@ import SwiftUI
       if (p.mode === 'apply') {
         p.items.forEach(([i, text]) => {
           const el = t.blocks[i]; if (!el) return;
-          if (!t.orig[i]) { t.orig[i] = Array.from(el.childNodes); t.attrs[i] = [el.getAttribute('lang'), el.getAttribute('dir')]; }
+          if (!t.orig[i]) { t.orig[i] = Array.from(el.childNodes); t.attrs[i] = [el.getAttribute('lang'), el.getAttribute('dir'), el.style.whiteSpace]; }
           const media = Array.from(t.orig[i].flatMap(n => n.nodeType === 1 ? (n.matches('img,picture,video,svg') ? [n] : Array.from(n.querySelectorAll('img,picture,video,svg'))) : []))
             .filter((m, _, all) => !all.some(o => o !== m && o.contains(m)));
           el.replaceChildren(...media.map(m => m.cloneNode(true)), document.createTextNode(text));
-          el.setAttribute('lang', p.lang); el.setAttribute('dir', 'auto');
+          el.setAttribute('lang', p.lang); el.setAttribute('dir', 'auto'); el.style.whiteSpace = 'pre-line';
         });
       } else if (p.mode === 'original') {
         t.blocks.forEach((el, i) => {
           if (!t.orig[i]) return;
           el.replaceChildren(...t.orig[i]);
-          const [lang, dir] = t.attrs[i];
+          const [lang, dir, whiteSpace] = t.attrs[i];
+          el.style.whiteSpace = whiteSpace;
           if (lang === null) el.removeAttribute('lang'); else el.setAttribute('lang', lang);
           if (dir === null) el.removeAttribute('dir'); else el.setAttribute('dir', dir);
           t.orig[i] = null;
@@ -461,157 +509,165 @@ struct ReaderTranslationBanner: View {
 
 // MARK: Reading Context
 
-/// Translates the Reading Context note (summary, key points and gist) on request into the
+/// The Reading Context note's translation (summary, key points and gist), on request, into the
 /// person's language, on this iPhone. Not saved: it is quick to translate again.
-struct ContextTranslationSection: View {
-  let context: ReadingContext
-  @Environment(\.themeTokens) private var tokens
-  @State private var offer: ReaderTranslator.Offer?
-  @State private var translated: [String: String]?
-  @State private var working = false
-  @State private var failure: String?
-  @State private var request = 0
-  private var parts: [(String, String)] {
-    var parts = [("summary", context.summary)]
-    for (index, point) in (context.keyPoints ?? []).enumerated() { parts.append(("point\(index)", point)) }
-    if let gist = context.gist, !gist.isEmpty { parts.append(("gist", gist)) }
-    return parts.filter { ArticleTranslation.needsTranslation($0.1) }
-  }
-  var body: some View {
-    Group {
-      if let offer {
-        Section {
-          if let translated {
-            if let summary = translated["summary"] { Text(summary) }
-            ForEach(Array((context.keyPoints ?? []).indices), id: \.self) { index in
-              if let point = translated["point\(index)"] { Text(point) }
-            }
-            if let gist = translated["gist"] {
-              Text(gist).foregroundStyle(tokens.secondaryInk.color)
-            }
-            Button("Hide Translation") { self.translated = nil }.frame(minHeight: 44)
-          } else {
-            Button {
-              failure = nil
-              working = true
-              request += 1
-            } label: {
-              HStack {
-                Label("Translate to \(ArticleTranslation.name(offer.target))", systemImage: "translate")
-                Spacer()
-                if working { ProgressView() }
-              }
-              .frame(minHeight: 44)
-            }
-            .disabled(working)
-          }
-          if let failure {
-            Label(failure, systemImage: "exclamationmark.triangle")
-              .foregroundStyle(tokens.warning.color)
-          }
-        } header: {
-          if translated != nil { Text("In \(ArticleTranslation.name(offer.target))") }
-        } footer: {
-          Text(
-            translated != nil
-              ? "Translated from \(ArticleTranslation.name(offer.source)) by Apple on this iPhone. Not saved."
-              : "Translates the summary and key points on this iPhone with Apple's translation."
-          ).foregroundStyle(tokens.secondaryInk.color)
-        }
-        .readerRowBackground()
-      }
-    }
-    .modifier(ContextTranslationAttachment(offer: offer, request: request) { result in
-      working = false
-      switch result {
-      case .success(let values): translated = values
-      case .failure(let message): failure = message
-      }
-    } texts: { parts })
-    .task(id: context.summary) { await decide() }
-  }
-  private func decide() async {
+@MainActor final class NoteTranslator: ObservableObject {
+  @Published fileprivate(set) var offer: ReaderTranslator.Offer?
+  @Published fileprivate(set) var translated: [String: String]?
+  @Published fileprivate(set) var working = false
+  @Published fileprivate(set) var failure: String?
+  /// Bumped to ask for a translation session (see `NoteTranslationHost`).
+  @Published fileprivate(set) var request = 0
+  fileprivate var parts: [(id: String, text: String)] = []
+
+  fileprivate func decide(_ note: ReadingContext?) async {
     translated = nil
+    failure = nil
+    working = false
     offer = nil
+    guard let note else { return }
+    parts = ArticleTranslation.noteParts(note)
     #if canImport(Translation)
-      guard #available(iOS 18.0, *) else { return }
-      let text = parts.map(\.1).joined(separator: "\n")
-      guard
-        let pair = ArticleTranslation.offer(
-          source: ArticleTranslation.detectLanguage(text), preferred: Locale.preferredLanguages)
+      guard #available(iOS 18.0, *),
+        let pair = ArticleTranslation.noteOffer(note, preferred: Locale.preferredLanguages)
       else { return }
-      let status = await LanguageAvailability().status(
-        from: Locale.Language(identifier: pair.source),
-        to: Locale.Language(identifier: pair.target))
-      if status != .unsupported {
-        offer = ReaderTranslator.Offer(
-          source: pair.source, target: pair.target, installed: status == .installed)
+      let availability = LanguageAvailability()
+      for candidate in ArticleTranslation.pairCandidates(source: pair.source, target: pair.target) {
+        let status = await availability.status(
+          from: Locale.Language(identifier: candidate.source),
+          to: Locale.Language(identifier: candidate.target))
+        if status != .unsupported {
+          offer = ReaderTranslator.Offer(
+            source: candidate.source, target: candidate.target, installed: status == .installed)
+          return
+        }
       }
     #endif
   }
+  func translate() {
+    guard offer != nil, !working else { return }
+    failure = nil
+    working = true
+    request += 1
+  }
+  func hide() { translated = nil }
+  #if canImport(Translation)
+    @available(iOS 18.0, *)
+    fileprivate func run(_ session: TranslationSession) async {
+      guard let offer, working else { return }
+      let requests = parts.map {
+        TranslationSession.Request(sourceText: $0.text, clientIdentifier: $0.id)
+      }
+      do {
+        let responses = try await session.translations(from: requests)
+        var values: [String: String] = [:]
+        for response in responses {
+          if let key = response.clientIdentifier { values[key] = response.targetText }
+        }
+        translated = values
+      } catch {
+        if error is CancellationError, Task.isCancelled { return }
+        failure = ReaderTranslator.message(for: error, offer: offer)
+      }
+      working = false
+    }
+  #endif
 }
 
-enum ContextTranslationResult {
-  case success([String: String])
-  case failure(String)
+extension View {
+  /// Decides whether the sheet offers Translate for the note and hosts the session. Attach it to
+  /// a view that is always shown (the sheet's list), keyed on the note.
+  func noteTranslation(_ translator: NoteTranslator, note: ReadingContext?) -> some View {
+    modifier(NoteTranslationSupport(translator: translator, note: note))
+  }
 }
 
-private struct ContextTranslationAttachment: ViewModifier {
-  let offer: ReaderTranslator.Offer?
-  let request: Int
-  let finished: (ContextTranslationResult) -> Void
-  let texts: () -> [(String, String)]
+private struct NoteTranslationSupport: ViewModifier {
+  let translator: NoteTranslator
+  let note: ReadingContext?
   @ViewBuilder func body(content: Content) -> some View {
     #if canImport(Translation)
       if #available(iOS 18.0, *) {
-        content.modifier(
-          ContextTranslationHost(offer: offer, request: request, finished: finished, texts: texts))
+        decided(content.modifier(NoteTranslationHost(translator: translator)))
       } else {
-        content
+        decided(content)
       }
     #else
-      content
+      decided(content)
     #endif
+  }
+  private func decided(_ view: some View) -> some View {
+    view.task(id: note?.summary ?? "") { await translator.decide(note) }
   }
 }
 
 #if canImport(Translation)
   @available(iOS 18.0, *)
-  private struct ContextTranslationHost: ViewModifier {
-    let offer: ReaderTranslator.Offer?
-    let request: Int
-    let finished: (ContextTranslationResult) -> Void
-    let texts: () -> [(String, String)]
+  private struct NoteTranslationHost: ViewModifier {
+    @ObservedObject var translator: NoteTranslator
     @State private var configuration: TranslationSession.Configuration?
     func body(content: Content) -> some View {
       content
-        .translationTask(configuration) { session in
-          let requests = texts().map {
-            TranslationSession.Request(sourceText: $0.1, clientIdentifier: $0.0)
-          }
-          do {
-            let responses = try await session.translations(from: requests)
-            var values: [String: String] = [:]
-            for response in responses {
-              if let key = response.clientIdentifier { values[key] = response.targetText }
-            }
-            await MainActor.run { finished(.success(values)) }
-          } catch {
-            guard let offer else { return }
-            let message = ReaderTranslator.message(for: error, offer: offer)
-            await MainActor.run { finished(.failure(message)) }
-          }
-        }
-        .onChange(of: request) { _, _ in
-          guard let offer else { return }
-          let from = Locale.Language(identifier: offer.source)
-          let to = Locale.Language(identifier: offer.target)
-          if configuration?.source == from, configuration?.target == to {
+        .translationTask(configuration) { session in await translator.run(session) }
+        .onChange(of: translator.request) { _, _ in
+          guard let offer = translator.offer else { return }
+          let source = Locale.Language(identifier: offer.source)
+          let target = Locale.Language(identifier: offer.target)
+          if configuration?.source == source, configuration?.target == target {
             configuration?.invalidate()
           } else {
-            configuration = TranslationSession.Configuration(source: from, target: to)
+            configuration = TranslationSession.Configuration(source: source, target: target)
           }
         }
     }
   }
 #endif
+
+/// The sheet's translation section: the Translate button, then the translated note. Shows
+/// nothing when Translate doesn't apply. Presentational; `noteTranslation` does the work.
+struct NoteTranslationSection: View {
+  @ObservedObject var translator: NoteTranslator
+  let note: ReadingContext
+  @Environment(\.themeTokens) private var tokens
+  var body: some View {
+    if let offer = translator.offer {
+      Section {
+        if let translated = translator.translated {
+          if let summary = translated["summary"] { Text(summary) }
+          ForEach(Array((note.keyPoints ?? []).indices), id: \.self) { index in
+            if let point = translated["point\(index)"] { Text(point) }
+          }
+          if let gist = translated["gist"] {
+            Text(gist).foregroundStyle(tokens.secondaryInk.color)
+          }
+          Button("Hide Translation") { translator.hide() }.frame(minHeight: 44)
+        } else {
+          Button {
+            translator.translate()
+          } label: {
+            HStack {
+              Label("Translate to \(ArticleTranslation.name(offer.target))", systemImage: "translate")
+              Spacer()
+              if translator.working { ProgressView() }
+            }
+            .frame(minHeight: 44)
+          }
+          .disabled(translator.working)
+        }
+        if let failure = translator.failure {
+          Label(failure, systemImage: "exclamationmark.triangle")
+            .foregroundStyle(tokens.warning.color)
+        }
+      } header: {
+        if translator.translated != nil { Text("In \(ArticleTranslation.name(offer.target))") }
+      } footer: {
+        Text(
+          translator.translated != nil
+            ? "Translated from \(ArticleTranslation.name(offer.source)) by Apple on this iPhone. Not saved."
+            : "Translates the summary and key points on this iPhone with Apple's translation."
+        ).foregroundStyle(tokens.secondaryInk.color)
+      }
+      .readerRowBackground()
+    }
+  }
+}
