@@ -1,3 +1,4 @@
+import Combine
 import ReaderCore
 import WebKit
 import XCTest
@@ -129,6 +130,87 @@ import XCTest
     _ = try await page(web, ["mode": "paint", "spans": [] as [Any]])
     let none = try await run(web, "CSS.highlights.has('reader-highlight')")
     XCTAssertEqual(none as? Bool, false)
+  }
+
+  /// The painted ranges' text, whitespace collapsed; empty ranges are left out.
+  private func paintedText(_ web: WKWebView) async throws -> [String] {
+    let value = try await run(
+      web,
+      "Array.from(CSS.highlights.get('reader-highlight') || []).filter(r => !r.collapsed).map(r => r.toString().replace(/\\s+/g, ' ').trim())"
+    )
+    return value as? [String] ?? []
+  }
+  private func center(_ web: WKWebView, _ selector: String) async throws -> [Double] {
+    let value = try await run(
+      web,
+      "(() => { const b = document.querySelector('\(selector)').getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; })()"
+    )
+    return try XCTUnwrap(value as? [Double])
+  }
+
+  /// Update after review, 8 December 2026: Show Original sets the phase before it sends the
+  /// script that restores the original nodes; a highlight across a link, emphasis and two
+  /// paragraphs must be drawn again after that, not before. A tap on the link inside a highlight
+  /// never names the highlight.
+  func testAHighlightAcrossNodesReturnsAfterShowOriginalAndItsLinkStaysALink() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try LocalStore(root: root)
+    let item = ReadingItem(id: UUID().uuidString, title: "Translated", assets: [])
+    try store.apply(LibraryPage(items: [item], cursor: 1))
+    let web = makeWeb()
+    let highlighter = ReaderHighlighter()
+    let phases = CurrentValueSubject<ReaderTranslator.Phase, Never>(.original)
+    web.highlighter = highlighter
+    highlighter.attach(web)
+    highlighter.prepare(itemID: item.id, store: store, phases: phases.eraseToAnyPublisher())
+    await load(
+      web,
+      """
+      <html><body><p id="t">Read <a id="link" href="https://example.com/x">the linked words</a> and <em id="em">more text</em> here.</p>
+      <p id="u">Second paragraph follows.</p></body></html>
+      """)
+    highlighter.pageLoaded()
+    try await waitFor { highlighter.canHighlightSelection }
+    _ = try await run(
+      web,
+      "(() => { getSelection().setBaseAndExtent(document.getElementById('t').firstChild, 0, document.getElementById('u').firstChild, 6); return true; })()"
+    )
+    highlighter.highlightSelection(addingNote: false)
+    try await waitFor { highlighter.highlights.count == 1 }
+    let quote = "Read the linked words and more text here. Second"
+    XCTAssertEqual(highlighter.highlights.first?.quote, quote)
+    let painted = try await paintedText(web)
+    XCTAssertEqual(painted, [quote])
+
+    // The link inside the highlight is not a hit; the emphasis inside it is.
+    let link = try await center(web, "#link")
+    let onLink = try await page(web, ["mode": "hit", "x": link[0], "y": link[1]])
+    XCTAssertTrue(onLink == nil || onLink is NSNull)
+    let emphasis = try await center(web, "#em")
+    let onEmphasis = try await page(web, ["mode": "hit", "x": emphasis[0], "y": emphasis[1]])
+    XCTAssertEqual(onEmphasis as? String, highlighter.highlights.first?.id)
+
+    // Translate both paragraphs, then Show Original in the translator's order: phase first,
+    // then the restoring script.
+    phases.send(.translated)
+    _ = try await run(web, ReaderTranslator.script(["mode": "extract"]))
+    _ = try await run(
+      web,
+      ReaderTranslator.script([
+        "mode": "apply", "lang": "fr", "top": 0,
+        "items": [[0, "Lisez les mots liés et plus de texte ici."], [1, "Le deuxième paragraphe suit."]],
+      ]))
+    phases.send(.original)
+    web.evaluateJavaScript(ReaderTranslator.script(["mode": "original", "top": 0]), completionHandler: nil)
+    var restored: [String] = []
+    let deadline = ContinuousClock.now + .seconds(10)
+    while ContinuousClock.now < deadline {
+      restored = try await paintedText(web)
+      if restored == [quote] { break }
+      try await Task.sleep(nanoseconds: 50_000_000)
+    }
+    XCTAssertEqual(restored, [quote])
   }
 
   func testHighlighterSavesMergesAndReFindsAfterReExtraction() async throws {

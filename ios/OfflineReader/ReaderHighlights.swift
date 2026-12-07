@@ -43,8 +43,19 @@ import WebKit
   var insets = (top: 0.0, bottom: 0.0)
 
   func prepare(itemID: String, store: LocalStore?, translator: ReaderTranslator) {
+    prepare(itemID: itemID, store: store, phases: translator.$phase.eraseToAnyPublisher())
+  }
+
+  /// `phases` is the translator's phase. Its changes are handled on the next main-queue turn:
+  /// `@Published` sends before the value is set, and Show Original sets the phase before it sends
+  /// the script that puts the original nodes back, so drawing at once would make ranges in nodes
+  /// that are still detached. Waiting a turn queues the redraw behind that script (update after
+  /// review, 8 December 2026).
+  func prepare(
+    itemID: String, store: LocalStore?, phases: AnyPublisher<ReaderTranslator.Phase, Never>
+  ) {
     self.store = store
-    translation = translator.$phase.sink { [weak self] phase in
+    translation = phases.receive(on: DispatchQueue.main).sink { [weak self] phase in
       guard let self else { return }
       let original: Bool
       switch phase {
@@ -263,7 +274,7 @@ import WebKit
   /// and footer, whitespace removed, with each character's node and offset. `paint` turns spans
   /// of that text into ranges and draws them; `selection` measures the selection in the same
   /// text and clears it; `textOf` reads a span's text as shown; `scroll` brings a highlight into
-  /// view; `hit` names the highlight under a point.
+  /// view; `hit` names the highlight under a point, but not on a link.
   static func script(_ parameters: [String: Any]) -> String {
     let json = String(
       decoding: (try? JSONSerialization.data(withJSONObject: parameters)) ?? Data("{}".utf8),
@@ -324,6 +335,9 @@ import WebKit
         return true;
       }
       if (p.mode === 'hit') {
+        // A tap on a link opens the link, never the highlight's menu.
+        const target = document.elementFromPoint(p.x, p.y);
+        if (target && target.closest('a[href]')) return null;
         for (const [id, range] of m.marks) {
           for (const b of range.getClientRects()) {
             if (p.x >= b.left - 2 && p.x <= b.right + 2 && p.y >= b.top - 2 && p.y <= b.bottom + 2) return id;
