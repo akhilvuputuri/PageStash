@@ -156,7 +156,7 @@ struct ArticleWebView: UIViewRepresentable {
       if (!body) return 0;
       const root = document.documentElement;
       \(Self.anchorFunctions)
-      const anchor = \(anchor.javaScript);
+      const anchor = \(anchor.javaScript); window[Symbol.for('OfflineReader.pendingAnchor')] = anchor;
       [['--reader-page','\(tokens.page)'],['--reader-ink','\(ink)'],['--reader-secondary','\(secondary)'],['--reader-link','\(link)'],['--reader-accent','\(accent)'],['--reader-separator','\(tokens.separator)']].forEach(([name,value]) => root.style.setProperty(name,value));
       const headerKey = Symbol.for('OfflineReader.articleHeader');
       let header = window[headerKey];
@@ -269,7 +269,6 @@ struct ArticleWebView: UIViewRepresentable {
     if context.coordinator.loaded != url {
       context.coordinator.loaded = url
       context.coordinator.position = progress
-      context.coordinator.pendingAnchor = anchor
       context.coordinator.restoring = true
       web.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
     }
@@ -298,7 +297,8 @@ struct ArticleWebView: UIViewRepresentable {
     private var remeasuring = false
     private var recheckAfterRemeasure = false
     var position = 0.0
-    /// The text anchor of the restore in progress, or nil to restore by `position` alone.
+    /// The text anchor of the restore in progress as the style script reported it (the page keeps
+    /// it too, for overlapping restyles), or nil to restore by `position` alone.
     var pendingAnchor: ReadingAnchor?
     /// Where `pendingAnchor` lies in the document, in CSS pixels, as last measured.
     var measuredAnchorY: Double?
@@ -330,7 +330,6 @@ struct ArticleWebView: UIViewRepresentable {
     ) {
       // Carry the pending target through overlapping appearance/environment updates.
       position = progress
-      if case .restore(let anchor) = anchor { pendingAnchor = anchor }
       restoring = true
       remeasuring = false
       recheckAfterRemeasure = false

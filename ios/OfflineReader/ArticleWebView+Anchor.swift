@@ -6,16 +6,20 @@ import WebKit
 /// line spacing) and when the article opens again. The synced 0–1 fraction is unchanged; the
 /// text anchor (ReaderCore `ReadingAnchor`) is device-local and used ahead of it when it exists.
 extension ArticleWebView {
-  /// The anchor a presentation should keep: a known one (or none), or the one at the reading line
-  /// of the page as it is laid out now, measured before restyling.
+  /// The anchor a presentation should keep: a known one (or none); the one at the reading line of
+  /// the page as it is laid out now, measured before restyling; or the one the previous style
+  /// script kept on the page. Scripts run in order, so `pending` is always the target of the
+  /// restore in progress, even before its reply reaches the app.
   enum AnchorRequest {
     case restore(ReadingAnchor?)
     case capture(line: Double)
+    case pending
     var javaScript: String {
       switch self {
       case .restore(nil): return "null"
       case .restore(let anchor?): return "{index:\(anchor.index),offset:\(anchor.offset)}"
       case .capture(let line): return "captureAnchor(\(line))"
+      case .pending: return "window[Symbol.for('OfflineReader.pendingAnchor')] || null"
       }
     }
   }
@@ -67,12 +71,13 @@ extension ArticleWebView.Coordinator {
       contentOffset: scroll.contentOffset.y, topInset: parent.chromeInsets.top,
       zoomScale: scroll.zoomScale)
   }
-  /// Applies a changed presentation in place. A restore still under way keeps its target; otherwise
+  /// Applies a changed presentation in place. A restore still under way keeps its target (kept on
+  /// the page, since its reply may not have arrived); otherwise
   /// the paragraph at the top of the screen stays there. At the start of the article (inside the
   /// header) the fraction alone keeps the top in view.
   func represent(_ web: WKWebView) {
     if restoring {
-      present(web, progress: position, anchor: .restore(pendingAnchor))
+      present(web, progress: position, anchor: .pending)
       return
     }
     let progress = currentProgress(web.scrollView)

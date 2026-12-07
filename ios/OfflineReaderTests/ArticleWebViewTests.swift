@@ -318,18 +318,46 @@ import XCTest
     XCTAssertEqual(anchor.progress, coordinator.position, accuracy: 0.0001)
     window.isHidden = true
     window.rootViewController = nil
-    // Reopen at a different layout: the fraction alone would land elsewhere, the anchor doesn't.
+    // Reopen at a different layout (larger text, wider, tighter): the fraction alone would land
+    // elsewhere, the anchor doesn't.
     defaults.set(ReaderTextWidth.wide.rawValue, forKey: ReaderTypographyKeys.width)
     defaults.set(ReaderLineSpacing.compact.rawValue, forKey: ReaderTypographyKeys.lineSpacing)
-    let reopened = try await open(
+    let reopenedControls = Controls()
+    reopenedControls.font = 32
+    let (reopenedWindow, reopenedWeb, reopenedCoordinator) = try await open(
       Harness(
-        controls: Controls(), file: file, header: header, state: ArticleScrollState(),
+        controls: reopenedControls, file: file, header: header, state: ArticleScrollState(),
         progress: anchor.progress, anchor: anchor))
     defer {
-      reopened.0.isHidden = true
-      reopened.0.rootViewController = nil
+      reopenedWindow.isHidden = true
+      reopenedWindow.rootViewController = nil
     }
-    let afterReopen = try await topParagraph(reopened.1)
+    let afterReopen = try await topParagraph(reopenedWeb)
     XCTAssertEqual(afterReopen, paragraph, "Reopening must return to the anchored paragraph")
+    XCTAssertNotNil(reopenedCoordinator.measuredAnchorY, "The open must restore by the anchor")
+    let scroll = reopenedWeb.scrollView
+    let byFraction = ReadingScrollPosition.offset(
+      progress: anchor.progress, contentHeight: scroll.contentSize.height,
+      viewportHeight: scroll.bounds.height, headerHeight: reopenedCoordinator.headerHeight)
+    XCTAssertGreaterThan(
+      abs(byFraction - scroll.contentOffset.y), 50,
+      "This layout must be one where the fraction alone lands somewhere else")
+    // Two restyles in quick succession (a slider dragged across steps): the second starts before
+    // the first one's reply, and must keep the paragraph being read now, not the anchor the
+    // article was opened at.
+    let elsewhere = ReadingScrollPosition.offset(
+      progress: 0.2, contentHeight: scroll.contentSize.height,
+      viewportHeight: scroll.bounds.height, headerHeight: reopenedCoordinator.headerHeight)
+    scroll.setContentOffset(CGPoint(x: 0, y: elsewhere), animated: false)
+    let reading = try await topParagraph(reopenedWeb)
+    XCTAssertNotEqual(reading, paragraph)
+    reopenedControls.font = 24
+    // Both calls run before any reply can arrive on the main thread, so the second always overlaps.
+    reopenedCoordinator.represent(reopenedWeb)
+    XCTAssertTrue(reopenedCoordinator.restoring)
+    reopenedCoordinator.represent(reopenedWeb)
+    try await waitFor { reopenedCoordinator.fontSize == 24 && !reopenedCoordinator.restoring }
+    let afterOverlap = try await topParagraph(reopenedWeb)
+    XCTAssertEqual(afterOverlap, reading, "Overlapping restyles must keep the current paragraph")
   }
 }
