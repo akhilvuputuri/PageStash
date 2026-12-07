@@ -13,7 +13,8 @@ import pathlib
 import re
 import sys
 
-FORBIDDEN = re.compile(r"\b(iphone|ipad|apple)\b", re.IGNORECASE)
+# No word boundaries: App Store Connect says a description "cannot contain" these.
+FORBIDDEN = re.compile(r"iphone|ipad|apple", re.IGNORECASE)
 
 
 def descriptions(node, path=""):
