@@ -17,11 +17,15 @@ import XCTest
     let file: URL
     let header: ArticleHeader
     let state: ArticleScrollState
+    var progress = 0.0
+    var anchor: ReadingAnchor? = nil
+    var onAnchor: ((ReadingAnchor) -> Void)? = nil
     var body: some View {
       ArticleWebView(
-        url: file, header: header, scrollState: state, progress: 0, fontSize: controls.font,
-        onProgress: { _ in }
+        url: file, header: header, scrollState: state, progress: progress, fontSize: controls.font,
+        anchor: anchor, onAnchor: onAnchor, onProgress: { _ in }
       )
+      .readerTypography()
       .environment(\.colorScheme, controls.dark ? .dark : .light)
       .environment(\.dynamicTypeSize, controls.typeSize)
       .environment(\.legibilityWeight, controls.bold ? .bold : .regular)
@@ -70,6 +74,16 @@ import XCTest
   /// Queues a script without waiting for it, so the next call queues behind it.
   func send(_ web: WKWebView, _ script: String) {
     web.evaluateJavaScript(script)
+  }
+  /// The number of the first synthetic paragraph still showing at the top of the viewport.
+  /// Measured in document coordinates from the native offset: the page's own scroll position can
+  /// lag a programmatic `setContentOffset`.
+  func topParagraph(_ web: WKWebView) async throws -> String? {
+    let line = web.scrollView.contentOffset.y / web.scrollView.zoomScale
+    return try await evaluate(
+      web,
+      "(() => { const p = Array.from(document.querySelectorAll('p')).find(p => p.textContent.startsWith('Paragraph') && p.getBoundingClientRect().bottom + window.scrollY > \(line) + 1); return p ? p.textContent.split('.')[0] : null; })()"
+    ) as? String
   }
   func findWeb(_ view: UIView) -> WKWebView? {
     if let web = view as? WKWebView { return web }
@@ -131,6 +145,7 @@ import XCTest
     web.scrollView.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
     state.flush?()
     XCTAssertEqual(coordinator.currentProgress(web.scrollView), desired, accuracy: 0.01)
+    let paragraph = try await topParagraph(web)
     let headerPosition =
       try await evaluate(web, "getComputedStyle(document.getElementById('reader-header')).position")
       as? String
@@ -144,9 +159,9 @@ import XCTest
       try await waitFor { coordinator.fontSize == size && !coordinator.restoring }
       let bodyFont = try await evaluate(web, "document.body.style.fontSize") as? String
       XCTAssertEqual(bodyFont, "\(Int(size))px")
-      XCTAssertEqual(
-        coordinator.currentProgress(web.scrollView), desired, accuracy: 0.02,
-        "Text resizing must retain the relative body position at \(size) points")
+      // The text anchor keeps the paragraph; the scroll fraction moves with the new layout.
+      let top = try await topParagraph(web)
+      XCTAssertEqual(top, paragraph, "Text resizing must keep the paragraph at \(size) points")
     }
     // The system text size scales the reader setting and must keep the same reading position.
     controls.typeSize = .accessibility3
@@ -155,24 +170,28 @@ import XCTest
       try await evaluate(
         web, "getComputedStyle(document.querySelector('#reader-header h1')).fontSize") as? String
     XCTAssertNotNil(compactHeading)
+    let accessibilityTop = try await topParagraph(web)
     XCTAssertEqual(
-      coordinator.currentProgress(web.scrollView), desired, accuracy: 0.02,
-      "An accessibility text size must retain the relative body position")
+      accessibilityTop, paragraph, "An accessibility text size must keep the paragraph")
     controls.typeSize = .large
     try await waitFor { coordinator.fontSize == 30 && !coordinator.restoring }
-    XCTAssertEqual(coordinator.currentProgress(web.scrollView), desired, accuracy: 0.02)
+    let largeTop = try await topParagraph(web)
+    XCTAssertEqual(largeTop, paragraph)
+    // From here on nothing reflows the text much; the fraction is checked against this one.
+    let settled = coordinator.currentProgress(web.scrollView)
     controls.bold = true
     try await waitFor { coordinator.presentation?.boldText == true && !coordinator.restoring }
     let weight = try await evaluate(web, "document.body.style.fontWeight") as? String
     XCTAssertEqual(weight, "600", "Bold Text must thicken article text")
-    XCTAssertEqual(coordinator.currentProgress(web.scrollView), desired, accuracy: 0.02)
+    let boldTop = try await topParagraph(web)
+    XCTAssertEqual(boldTop, paragraph)
     controls.bold = false
     try await waitFor { coordinator.presentation?.boldText == false && !coordinator.restoring }
     controls.dark = true
     try await waitFor { coordinator.appearance == "dark" && !coordinator.restoring }
     let scheme = try await evaluate(web, "document.documentElement.style.colorScheme") as? String
     XCTAssertEqual(scheme, "dark")
-    XCTAssertEqual(coordinator.currentProgress(web.scrollView), desired, accuracy: 0.02)
+    XCTAssertEqual(coordinator.currentProgress(web.scrollView), settled, accuracy: 0.02)
     let image = try await withCheckedThrowingContinuation {
       (continuation: CheckedContinuation<UIImage, Error>) in
       web.takeSnapshot(with: nil) { image, error in
@@ -189,19 +208,22 @@ import XCTest
     add(attachment)
     for (theme, dark, expected) in [
       ("sepia", true, "sepia"), ("light", false, "light"),
-      ("system", true, "dark"), ("system", false, "light"),
+      ("system", true, "dark"), ("system", false, "light"), ("black", false, "black"),
+      ("light", false, "light"),
     ] {
       defaults.set(theme, forKey: "appearance")
       controls.dark = dark
       try await waitFor { coordinator.appearance == expected && !coordinator.restoring }
       XCTAssertEqual(
-        coordinator.currentProgress(web.scrollView), desired, accuracy: 0.02,
+        coordinator.currentProgress(web.scrollView), settled, accuracy: 0.02,
         "Changing to \(theme) must retain article position")
       let background = try await evaluate(web, "document.body.style.backgroundColor") as? String
       XCTAssertEqual(
         background,
         expected == "sepia"
-          ? "rgb(246, 240, 228)" : expected == "dark" ? "rgb(17, 17, 17)" : "rgb(255, 255, 255)")
+          ? "rgb(246, 240, 228)"
+          : expected == "dark"
+            ? "rgb(17, 17, 17)" : expected == "black" ? "rgb(0, 0, 0)" : "rgb(255, 255, 255)")
     }
     // The document can lay out again after the style script measured it. Here content is added
     // just before and just after the measurement, in one queue of scripts, so the native size
@@ -216,5 +238,98 @@ import XCTest
       coordinator.measuredContentHeight * web.scrollView.zoomScale,
       web.scrollView.contentSize.height, accuracy: 2 * web.scrollView.zoomScale)
     XCTAssertEqual(coordinator.currentProgress(web.scrollView), desired, accuracy: 0.02)
+  }
+  /// Typography changes apply in place and keep the paragraph; the saved text anchor brings the
+  /// same paragraph back when the article opens again, after the layout changed.
+  func testTypographyAppliesLiveAndTextAnchorRestoresOnReopen() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("article.html")
+    let blocks = (1...40).map {
+      $0 % 5 == 0
+        ? "<h2>Heading \($0)</h2><ul><li>Paragraph \($0) list item that wraps over a couple of lines on a phone.</li></ul>"
+        : "<p>Paragraph \($0). " + String(repeating: "Synthetic words for reflowing text. ", count: $0 % 4 + 2)
+          + "</p>"
+    }.joined()
+    try "<html><head><meta name='viewport' content='width=device-width,initial-scale=1'></head><body>\(blocks)</body></html>"
+      .write(to: file, atomically: true, encoding: .utf8)
+    let defaults = UserDefaults.standard
+    let keys = [
+      "appearance", ReaderTypographyKeys.font, ReaderTypographyKeys.lineSpacing,
+      ReaderTypographyKeys.width, ReaderTypographyKeys.justified,
+    ]
+    let previous = keys.map { defaults.object(forKey: $0) }
+    defaults.set("light", forKey: "appearance")
+    keys.dropFirst().forEach { defaults.removeObject(forKey: $0) }
+    defer { zip(keys, previous).forEach { defaults.set($1, forKey: $0) } }
+    let header = ArticleHeader(
+      title: "Typography", kind: "article", author: nil, source: nil, status: nil, error: nil)
+    var recorded: ReadingAnchor?
+    func open(_ harness: Harness) async throws -> (UIWindow, WKWebView, ArticleWebView.Coordinator) {
+      let host = UIHostingController(rootView: harness)
+      let scene = try XCTUnwrap(
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+      let window = UIWindow(windowScene: scene)
+      window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+      window.rootViewController = host
+      window.makeKeyAndVisible()
+      try await waitFor { self.findWeb(host.view) != nil }
+      let web = try XCTUnwrap(findWeb(host.view))
+      let coordinator = try XCTUnwrap(web.navigationDelegate as? ArticleWebView.Coordinator)
+      self.coordinator = coordinator
+      self.web = web
+      try await waitFor { !web.isLoading && !coordinator.restoring && coordinator.headerHeight > 0 }
+      return (window, web, coordinator)
+    }
+    let state = ArticleScrollState()
+    let (window, web, coordinator) = try await open(
+      Harness(
+        controls: Controls(), file: file, header: header, state: state,
+        onAnchor: { recorded = $0 }))
+    let offset = ReadingScrollPosition.offset(
+      progress: 0.5, contentHeight: web.scrollView.contentSize.height,
+      viewportHeight: web.scrollView.bounds.height, headerHeight: coordinator.headerHeight)
+    web.scrollView.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
+    let paragraph = try await topParagraph(web)
+    XCTAssertNotNil(paragraph)
+    defaults.set(ReaderFont.sans.rawValue, forKey: ReaderTypographyKeys.font)
+    defaults.set(ReaderLineSpacing.relaxed.rawValue, forKey: ReaderTypographyKeys.lineSpacing)
+    defaults.set(ReaderTextWidth.narrow.rawValue, forKey: ReaderTypographyKeys.width)
+    defaults.set(true, forKey: ReaderTypographyKeys.justified)
+    try await waitFor {
+      coordinator.presentation?.typography
+        == ReaderTypography(font: .sans, lineSpacing: .relaxed, width: .narrow, justified: true)
+        && !coordinator.restoring
+    }
+    let style =
+      try await evaluate(
+        web,
+        "[document.body.style.fontFamily, document.body.style.lineHeight, document.body.style.paddingLeft, document.body.style.textAlign, getComputedStyle(document.querySelector('h2')).textAlign].join('|')"
+      ) as? String
+    XCTAssertEqual(style, "-apple-system, system-ui, sans-serif|1.85|32px|justify|start")
+    let afterTypography = try await topParagraph(web)
+    XCTAssertEqual(afterTypography, paragraph, "Typography changes must keep the paragraph")
+    XCTAssertFalse(web.isLoading, "Typography applies without reloading the page")
+    // Saving records the anchor with the fraction saved at the same moment.
+    state.flush?()
+    try await waitFor { recorded != nil }
+    let anchor = try XCTUnwrap(recorded)
+    XCTAssertEqual(anchor.progress, coordinator.position, accuracy: 0.0001)
+    window.isHidden = true
+    window.rootViewController = nil
+    // Reopen at a different layout: the fraction alone would land elsewhere, the anchor doesn't.
+    defaults.set(ReaderTextWidth.wide.rawValue, forKey: ReaderTypographyKeys.width)
+    defaults.set(ReaderLineSpacing.compact.rawValue, forKey: ReaderTypographyKeys.lineSpacing)
+    let reopened = try await open(
+      Harness(
+        controls: Controls(), file: file, header: header, state: ArticleScrollState(),
+        progress: anchor.progress, anchor: anchor))
+    defer {
+      reopened.0.isHidden = true
+      reopened.0.rootViewController = nil
+    }
+    let afterReopen = try await topParagraph(reopened.1)
+    XCTAssertEqual(afterReopen, paragraph, "Reopening must return to the anchored paragraph")
   }
 }
