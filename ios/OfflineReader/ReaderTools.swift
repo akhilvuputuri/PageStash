@@ -52,7 +52,11 @@ extension ArticleWebView.Coordinator {
   func openInBrowser(_ url: URL, from web: WKWebView) {
     guard case .browser(let page) = ReaderTools.route(url), let presenter = web.topPresenter
     else { return }
-    presenter.present(SFSafariViewController(url: page), animated: true)
+    let browser = SFSafariViewController(url: page)
+    // Over, not instead of, the reader: a full-screen presentation removes the reader's view,
+    // which runs its close handling (saving, sync, screen awake) as if it had been closed.
+    browser.modalPresentationStyle = .overFullScreen
+    presenter.present(browser, animated: true)
   }
 
   /// The image at a point in the page's viewport (CSS pixels): its source and alt text, or null
@@ -90,7 +94,7 @@ extension ArticleWebView.Coordinator {
         ArticleImageViewer(image: image, alt: found["alt"] ?? "") { [weak viewer] in
           viewer?.dismiss(animated: true)
         })
-      viewer.modalPresentationStyle = .fullScreen
+      viewer.modalPresentationStyle = .overFullScreen
       viewer.overrideUserInterfaceStyle = .dark
       presenter.present(viewer, animated: true)
     }
@@ -196,8 +200,9 @@ final class ZoomingImageView: UIScrollView, UIScrollViewDelegate {
   }
   private var observers: Set<AnyCancellable> = []
   private init() {
+    // Checked once active again: during willEnterForeground the state still reads .background.
     for name in [
-      UIApplication.didEnterBackgroundNotification, UIApplication.willEnterForegroundNotification,
+      UIApplication.didEnterBackgroundNotification, UIApplication.didBecomeActiveNotification,
     ] {
       NotificationCenter.default.publisher(for: name)
         .sink { [weak self] _ in self?.apply() }.store(in: &observers)

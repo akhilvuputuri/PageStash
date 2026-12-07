@@ -127,6 +127,10 @@ On iOS 18 and later, the reader's **…** menu offers **Translate to** your iPho
 
 Update after review, 3 December 2026 (same branch): code blocks, and paragraphs that are mostly inline code, stay untranslated; inline code inside an otherwise translated paragraph is translated as text. Line breaks inside a paragraph are kept. With the iPhone set to a regional language (for example English (Singapore)), Translate now also checks the language alone. If the article reloads while translated, it shows the original again and Translate re-applies the translation at once. The Reading Context **Translate** button now appears (before this fix it never did).
 
+### Reader tools (8 December 2026, branch `feat/reader-tools`, not released)
+
+The reader's **…** menu has **Find in Article**, which shows the system find bar. Tapping an article image opens it full screen: pinch or double-tap to zoom, **Share Image**, and VoiceOver reads its alt text (images inside links follow the link). Web links open in an in-app browser over the reader instead of Safari; holding a link still offers **Save to PageStash**, and other links (mail, phone) do nothing. **Keep Screen On** in Settings (on by default) stops the iPhone dimming or locking while an article is open, or while Listen plays with PageStash on screen. At the end of an article, a **Next Article** card under Done Reading opens the next Up Next article (the same choice as the Up Next widget); it doesn't archive the current one. Not yet tried on a device.
+
 ## Scope
 
 This is a personal beta with one allowed production email, designed with account ownership throughout. The only AI is [reading context](#reading-context): written on the iPhone by Apple's on-device model where Apple Intelligence is available, and by the server only as the owner-gated fallback; nothing else on the backend calls a model, and imports never do. There are no public feeds, PDF/EPUB imports or paywall bypassing. The initial Markdown renderer supports headings, paragraphs, bold, fenced code, and links; advanced Markdown formatting and embedded images are deliberately deferred. The app does not promise a freshness deadline.
