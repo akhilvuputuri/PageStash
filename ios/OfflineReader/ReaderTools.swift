@@ -56,6 +56,8 @@ extension ArticleWebView.Coordinator {
     // Over, not instead of, the reader: a full-screen presentation removes the reader's view,
     // which runs its close handling (saving, sync, screen awake) as if it had been closed.
     browser.modalPresentationStyle = .overFullScreen
+    // Over full screen leaves the status bar to the reader unless the browser takes it.
+    browser.modalPresentationCapturesStatusBarAppearance = true
     presenter.present(browser, animated: true)
   }
 
@@ -96,6 +98,8 @@ extension ArticleWebView.Coordinator {
         })
       viewer.modalPresentationStyle = .overFullScreen
       viewer.overrideUserInterfaceStyle = .dark
+      // Light status bar text over the black viewer, whatever the reader's theme.
+      viewer.modalPresentationCapturesStatusBarAppearance = true
       presenter.present(viewer, animated: true)
     }
   }

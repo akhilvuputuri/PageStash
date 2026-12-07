@@ -1240,6 +1240,7 @@ Branch `fix/extraction-sandbox`, on `e0ae7f4` (the reviewed head of `fix/backend
   - **Low, left as is:** if the image hit-test reply arrives after the 0.3 s bar toggle has run, the bars toggle and the viewer opens. Cosmetic; a fix needs the toggle to wait for the reply.
   - **Seen, cause not found:** after closing the in-app browser on the (heavily loaded) simulator, the reader's bars were hidden; one tap brings them back.
   - **Checks after the fixes (tested, locally).** `swift test` 208 tests, 0 failures; unsigned device build succeeded; headless `xcodebuild test` on iPhone 17e / iOS 27.2: 42 of 42 passed; `ci_post_clone.sh`: project matches the generator. The `ReaderScreen` body's type-check time was compared with `origin/main` under the same load at a 50 ms threshold: 143 and 79 ms against 106 and 68 ms (noisy, machine load average about 20–40).
+- **Second review follow-up (8 December 2026).** Delta review of `19e6197`: APPROVE, with one cosmetic finding fixed here: under `.overFullScreen` the reader kept control of the status bar, so the clock was dark on the black image viewer in Light and Sepia. The viewer and the in-app browser now set `modalPresentationCapturesStatusBarAppearance`. Compiled only; not seen on screen.
 
 ## Not yet tested
 
