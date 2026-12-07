@@ -50,7 +50,9 @@ import SwiftUI
   }
 
   @Published private(set) var article: Article?
-  @Published private(set) var status = Status.idle
+  @Published private(set) var status = Status.idle {
+    didSet { ScreenAwake.shared.listening = status == .playing }
+  }
   /// The sentence being spoken.
   @Published private(set) var index = 0
   @Published private(set) var cue: Cue?
