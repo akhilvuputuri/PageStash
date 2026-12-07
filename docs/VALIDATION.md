@@ -1229,6 +1229,14 @@ Branch `fix/extraction-sandbox`, on `e0ae7f4` (the reviewed head of `fix/backend
 - **Guard.** `scripts/check-intent-metadata.py` reads the App Intents metadata Xcode compiles into the app (`Metadata.appintents/extract.actionsdata`) and fails on "iPhone", "iPad" or "Apple" in any description; `checks.yml` runs it after the device build. Tested: against a build of the old wording it reported the same three descriptions and exited 1; against an unsigned device build of this change it checked 14 description strings and found none.
 - **Not verified.** That App Store Connect accepts the next upload; the rule's full word list is not published, so other words may also be refused.
 
+### Release 0.7.1 (build floor 18) (8 December 2026)
+
+- **Version.** `MARKETING_VERSION, BUILD` is `0.7.1`, `18`; the project was regenerated with `/usr/bin/python3 scripts/generate-project.py`. The owner agreed on 8 December 2026 to tag 0.7.1 once the description fix merged; the `v0.7.1` tag push is recorded separately.
+- **Why.** The `v0.7.0` build (17) was refused by App Store Connect (error 90626, App Intent descriptions containing "iPhone" or "Apple"; entry above). The tag `v0.7.0` is already used, so the same app ships as 0.7.1.
+- **What the app build carries.** Everything listed for 0.7.0 (the 3 December features #81, #82, #84–#89), plus the description fix and its CI check (#95). The dompurify lockfile update (#96) is backend-only and not deployed.
+- **Xcode Cloud.** Build 17 exists (refused at upload), so Next Build Number should be 18 or higher; `ci_post_clone.sh` refuses the archive if it is lower. The result of the `v0.7.1` tag build is recorded after it finishes.
+- **Not verified before release.** Everything listed as unverified for 0.7.0: none of the seven features has run on a physical iPhone. Whether App Store Connect accepts this upload is known only after it.
+
 ## Not yet tested
 
 - On-device Reading Context against Apple's real on-device model: prompt fit, part sizes, parse success, output quality, guardrail refusals, injection resistance, latency per note and question answers. The development Mac reported `modelNotReady` throughout 12 November 2026.
