@@ -750,7 +750,7 @@ struct ListenToArticleIntent: AudioPlaybackIntent {
   /// It reads library content aloud: not from a locked iPhone.
   static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
   static let description = IntentDescription(
-    "Reads a downloaded article aloud with this iPhone's voices, from where you left off. Leave the article empty to continue what you were listening to, or the article you were reading."
+    "Reads a downloaded article aloud with the voices on this device, from where you left off. Leave the article empty to continue what you were listening to, or the article you were reading."
   )
   @Parameter(
     title: "Article", description: "Leave empty to continue listening, or the article you were reading."

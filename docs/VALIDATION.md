@@ -1222,6 +1222,13 @@ Branch `fix/extraction-sandbox`, on `e0ae7f4` (the reviewed head of `fix/backend
 - **What this deploy brings.** Import robustness (#75), extraction in a bounded child process (#78) and the dependency security updates (#83). No migration and no new required environment variable since `1489841`.
 - **Not verified.** No real import was run against the new backend; memory under a heavy page and the `Import failed` log codes have not been looked at in production.
 
+### App Intents descriptions rejected by App Store Connect (8 December 2026)
+
+- **Cause (observed in App Store Connect).** The `v0.7.0` Xcode Cloud build (17) compiled, archived and exported, then App Store Connect refused the upload with four errors `90626: Invalid Siri Support`: App Intent descriptions "cannot contain" "iphone" or "apple". The affected descriptions were Ask Your Library (#86), Listen to Article (#84) and the article query's find description (#88). Build 17 never reached TestFlight.
+- **Fix.** The three descriptions now say "on this device" / "the on-device model" instead. Dialogs and error messages are not descriptions and are unchanged.
+- **Guard.** `scripts/check-intent-metadata.py` reads the App Intents metadata Xcode compiles into the app (`Metadata.appintents/extract.actionsdata`) and fails on "iPhone", "iPad" or "Apple" in any description; `checks.yml` runs it after the device build. Tested: against a build of the old wording it reported the same three descriptions and exited 1; against an unsigned device build of this change it checked 14 description strings and found none.
+- **Not verified.** That App Store Connect accepts the next upload; the rule's full word list is not published, so other words may also be refused.
+
 ## Not yet tested
 
 - On-device Reading Context against Apple's real on-device model: prompt fit, part sizes, parse success, output quality, guardrail refusals, injection resistance, latency per note and question answers. The development Mac reported `modelNotReady` throughout 12 November 2026.

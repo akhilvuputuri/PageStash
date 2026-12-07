@@ -10,7 +10,7 @@ struct AskLibraryIntent: AppIntent {
   /// It speaks what saved articles say: not from a locked iPhone.
   static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
   static let description = IntentDescription(
-    "Answers a question from your saved articles with Apple Intelligence on this iPhone and lists the articles it used. Nothing is sent anywhere. Answers are AI-generated and may be wrong."
+    "Answers a question from your saved articles with the on-device model and lists the articles it used. Nothing is sent anywhere. Answers are AI-generated and may be wrong."
   )
   @Parameter(title: "Question", requestValueDialog: "What do you want to ask your saved articles?")
   var question: String
