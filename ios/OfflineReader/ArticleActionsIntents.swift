@@ -125,7 +125,7 @@ extension ArticleQuery: EntityPropertyQuery {
   }
   static var findIntentDescription: IntentDescription? {
     IntentDescription(
-      "Finds saved articles on this iPhone by title, source, reading time, collection, topic, Archive or Done Reading. Reading time is known once an article is downloaded."
+      "Finds saved articles on this device by title, source, reading time, collection, topic, Archive or Done Reading. Reading time is known once an article is downloaded."
     )
   }
   @MainActor func entities(
