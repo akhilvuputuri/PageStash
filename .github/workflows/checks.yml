@@ -45,6 +45,8 @@ jobs:
         run: swift test
       - name: Compile iPhone app
         run: xcodebuild -quiet -project ios/OfflineReader.xcodeproj -scheme OfflineReader -destination 'generic/platform=iOS' -derivedDataPath work/DerivedData CODE_SIGNING_ALLOWED=NO build
+      - name: Check App Intents descriptions for words App Store Connect rejects
+        run: python3 scripts/check-intent-metadata.py work/DerivedData/Build/Products/Debug-iphoneos/OfflineReader.app
       - name: Compile simulator app
         run: xcodebuild -quiet -project ios/OfflineReader.xcodeproj -scheme OfflineReader -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath work/SimulatorDerivedData ARCHS="$(uname -m)" CODE_SIGNING_ALLOWED=NO build
       - name: Test cached article presentation

@@ -1233,6 +1233,21 @@ Branch `fix/extraction-sandbox`, on `e0ae7f4` (the reviewed head of `fix/backend
 - **Not verified.** Nothing visual has been looked at: no simulator screenshots or device use of the sheet, the fonts, justification, the Black theme, or the largest text sizes in the sheet. The Xcode 16.4 (CI) compile, which is not installed here. Anchor restore after the bars' height is first measured late on open (the restore re-runs while still restoring; a measurement after it finished would shift by the bar height) and in articles whose content changed after re-download (the index could then point at a different block) were checked by reading only.
 - **Review follow-up (8 December 2026).** Independent review of `ba0a00a` requested changes. (Medium) A second restyle that started before the first one's reply (for example dragging the text-size slider across steps) restored the anchor the article was opened at, so the reader jumped back. Each style script now keeps its target anchor on the page, and an overlapping restyle reads it there (scripts run in order); the app-side copy is only used for re-measuring after a reply. (Low) The reopen check could pass by fraction alone; it now reopens with larger text as well, asserts the anchor was used, and asserts the fraction alone would have landed more than 50 pt away. A new step in the same test opens anchored, scrolls elsewhere, and runs two restyles back to back; the paragraph being read must stay.
 
+### App Intents descriptions rejected by App Store Connect (8 December 2026)
+
+- **Cause (observed in App Store Connect).** The `v0.7.0` Xcode Cloud build (17) compiled, archived and exported, then App Store Connect refused the upload with four errors `90626: Invalid Siri Support`: App Intent descriptions "cannot contain" "iphone" or "apple". The affected descriptions were Ask Your Library (#86), Listen to Article (#84) and the article query's find description (#88). Build 17 never reached TestFlight.
+- **Fix.** The three descriptions now say "on this device" / "the on-device model" instead. Dialogs and error messages are not descriptions and are unchanged.
+- **Guard.** `scripts/check-intent-metadata.py` reads the App Intents metadata Xcode compiles into the app (`Metadata.appintents/extract.actionsdata`) and fails on "iPhone", "iPad" or "Apple" in any description; `checks.yml` runs it after the device build. Tested: against a build of the old wording it reported the same three descriptions and exited 1; against an unsigned device build of this change it checked 14 description strings and found none.
+- **Not verified.** That App Store Connect accepts the next upload; the rule's full word list is not published, so other words may also be refused.
+
+### Release 0.7.1 (build floor 18) (8 December 2026)
+
+- **Version.** `MARKETING_VERSION, BUILD` is `0.7.1`, `18`; the project was regenerated with `/usr/bin/python3 scripts/generate-project.py`. The owner agreed on 8 December 2026 to tag 0.7.1 once the description fix merged; the `v0.7.1` tag push is recorded separately.
+- **Why.** The `v0.7.0` build (17) was refused by App Store Connect (error 90626, App Intent descriptions containing "iPhone" or "Apple"; entry above). The tag `v0.7.0` is already used, so the same app ships as 0.7.1.
+- **What the app build carries.** Everything listed for 0.7.0 (the 3 December features #81, #82, #84–#89), plus the description fix and its CI check (#95). The dompurify lockfile update (#96) is backend-only and not deployed.
+- **Xcode Cloud.** Build 17 exists (refused at upload), so Next Build Number should be 18 or higher; `ci_post_clone.sh` refuses the archive if it is lower. The result of the `v0.7.1` tag build is recorded after it finishes.
+- **Not verified before release.** Everything listed as unverified for 0.7.0: none of the seven features has run on a physical iPhone. Whether App Store Connect accepts this upload is known only after it.
+
 ## Not yet tested
 
 - On-device Reading Context against Apple's real on-device model: prompt fit, part sizes, parse success, output quality, guardrail refusals, injection resistance, latency per note and question answers. The development Mac reported `modelNotReady` throughout 12 November 2026.
