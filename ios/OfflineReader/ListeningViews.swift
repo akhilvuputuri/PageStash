@@ -63,7 +63,8 @@ struct ListeningControls: View {
   @State private var showVoices = false
   var body: some View {
     if player.isListening(to: itemID) {
-      HStack(spacing: 4) {
+      // No spacing: the 44-point targets already separate seven controls on a 375-point screen.
+      HStack(spacing: 0) {
         control("backward.fill", "Previous Sentence") { player.previousSentence() }
           .disabled(player.index == 0)
         control(player.isPlaying ? "pause.fill" : "play.fill", player.isPlaying ? "Pause" : "Play") {
@@ -81,6 +82,7 @@ struct ListeningControls: View {
         }
         .accessibilityLabel("Speed")
         .accessibilityValue(ListeningSpeed.label(player.speed))
+        ListeningSleepTimerMenu()
         control("person.wave.2", "Voice") { showVoices = true }
           .accessibilityValue(player.voice?.name ?? "System default")
         control("xmark", "Stop Listening") { player.stop() }
@@ -101,6 +103,8 @@ struct ListeningControls: View {
         Text(player.notice ?? "")
       }
       .transition(.move(edge: .bottom).combined(with: .opacity))
+    } else if player.article != nil {
+      ListeningMiniPlayerCapsule()
     }
   }
   private func control(_ image: String, _ label: String, action: @escaping () -> Void)
@@ -197,6 +201,7 @@ struct NowListeningRow: View {
             .frame(minWidth: 44, minHeight: 44)
         }
         .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
+        NextArticleButton()
         Button {
           player.stop()
         } label: {

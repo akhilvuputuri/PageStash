@@ -82,6 +82,14 @@ import SwiftUI
   private var interruptedWhilePlaying = false
   private var nowPlaying: NowPlayingBridge?
   private var observers: [NSObjectProtocol] = []
+  /// The articles played in turn (8 December 2026), built from Up Next when listening starts.
+  @Published private(set) var queue = ListeningQueue.empty
+  /// The sleep timer (8 December 2026). Only its choice and whole minutes left are published, so
+  /// its ticks don't redraw the controls.
+  private var sleepTimer = ListeningSleepTimer()
+  @Published private(set) var sleepOption = ListeningSleepTimer.Option.off
+  @Published private(set) var sleepMinutesLeft: Int?
+  private var sleepTicker: Timer?
   /// Sentences synthesised ahead of the one playing.
   private static let lookahead = 3
 
@@ -116,11 +124,27 @@ import SwiftUI
 
   /// Starts reading an article from a position (0 to 1), or from its saved reading position. If
   /// it is already loaded, playback resumes where it is instead.
+  /// Update, 8 December 2026: starting an article also queues the Library's Up Next after it, as
+  /// the Up Next widget ranks it, to play in turn (`ListeningQueue`).
   func listen(to id: String, from fraction: Double? = nil) throws {
     if article?.id == id {
       if status != .playing { resume() }
       return
     }
+    let state = AppState.shared
+    // Only downloaded articles can be read aloud, so Next is offered only when one will play.
+    let upNext = SystemIntegration.upNext(state.items, excluding: id, store: state.store)
+      .filter { (try? state.store?.readerURL($0.id)) != nil }
+    // Where the article being replaced reached; a failed start below leaves it playing.
+    recordPosition()
+    try load(id, from: fraction)
+    queue = ListeningQueue(starting: id, upNext: upNext.map(\.id))
+    updateNowPlaying()
+  }
+  /// Loads an article's whole text and plays it, in place of any article playing. Now Playing
+  /// stays up between articles, so moving through the queue doesn't flash the Lock Screen or
+  /// CarPlay. Callers save the replaced article's position first.
+  private func load(_ id: String, from fraction: Double?) throws {
     let state = AppState.shared
     guard let store = state.store, let item = state.items.first(where: { $0.id == id }),
       let url = try? store.readerURL(id), let html = try? String(contentsOf: url, encoding: .utf8)
@@ -128,9 +152,9 @@ import SwiftUI
     let text = ArticleText.plainText(html: html)
     let script = ListeningScript(text: text)
     guard !script.isEmpty else { throw ListenError.noText }
-    if article != nil { stop() }
     guard activateSession() else { throw ListenError.audioUnavailable }
     let language = ListeningScript.language(html: html) ?? Self.detectLanguage(text)
+    if article != nil { halt() }
     self.script = script
     clock = ListeningClock(script: script)
     article = Article(
@@ -140,7 +164,9 @@ import SwiftUI
       saved: savedVoiceID(language))
     let position = fraction ?? ((try? store.readingPosition(id)) ?? item.progress)
     status = .playing
-    nowPlaying = makeNowPlaying()
+    interruptedWhilePlaying = false
+    notice = nil
+    if nowPlaying == nil { nowPlaying = makeNowPlaying() }
     seek(to: script.startIndex(fraction: position))
   }
   /// Stops and forgets the article, saving where listening reached.
@@ -158,6 +184,8 @@ import SwiftUI
     cue = nil
     status = .idle
     interruptedWhilePlaying = false
+    queue = .empty
+    setSleepTimer(.off)
     try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
   }
   /// Pauses at the current sentence; playing again starts it from its beginning.
@@ -181,6 +209,69 @@ import SwiftUI
     seek(to: index)
   }
   func togglePlayback() { status == .playing ? pause() : resume() }
+
+  // MARK: Queue (8 December 2026)
+
+  /// The next article in the queue, from where it was left (remote next track, the mini player).
+  func nextArticle() { moveInQueue(.forward) }
+  /// The previous article in the queue, from where it was left (remote previous track).
+  func previousArticle() { moveInQueue(.backward) }
+  private func moveInQueue(_ direction: ListeningQueue.Direction) {
+    guard article != nil else { return }
+    recordPosition()
+    advance(direction)
+  }
+  /// Plays the nearest article in that direction that starts, skipping any that can't be read
+  /// aloud (no download, no text, moved to Trash) without an alert, which CarPlay must not show.
+  @discardableResult private func advance(_ direction: ListeningQueue.Direction) -> Bool {
+    let items = AppState.shared.items
+    for id in queue.candidates(direction) {
+      guard items.contains(where: { $0.id == id && !$0.isTrashed && !$0.deleted }) else { continue }
+      do {
+        try load(id, from: nil)
+        queue.move(to: id)
+        updateNowPlaying()
+        return true
+      } catch {
+        continue
+      }
+    }
+    return false
+  }
+
+  // MARK: Sleep timer (8 December 2026)
+
+  var sleepSpokenState: String { sleepTimer.spokenState }
+  var sleepSummary: String { sleepTimer.summary }
+  /// Sets the sleep timer. A minutes timer counts listening time and fades out before pausing;
+  /// End of Article stops when the article ends instead of moving to the next one.
+  func setSleepTimer(_ option: ListeningSleepTimer.Option) {
+    sleepTimer.set(option, now: Date(), playing: status == .playing)
+    sleepTicker?.invalidate()
+    sleepTicker = nil
+    engine.mainMixerNode.outputVolume = 1
+    if case .minutes = option {
+      sleepTicker = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+        MainActor.assumeIsolated { self?.tickSleepTimer() }
+      }
+    }
+    publishSleepTimer()
+  }
+  private func tickSleepTimer() {
+    let tick = sleepTimer.tick(now: Date(), playing: status == .playing)
+    if tick.expired {
+      // Pause rather than stop, so Now Playing shows the pause and play continues from here.
+      pause()
+      setSleepTimer(.off)
+      return
+    }
+    engine.mainMixerNode.outputVolume = tick.volume
+    publishSleepTimer()
+  }
+  private func publishSleepTimer() {
+    if sleepOption != sleepTimer.option { sleepOption = sleepTimer.option }
+    if sleepMinutesLeft != sleepTimer.minutesLeft { sleepMinutesLeft = sleepTimer.minutesLeft }
+  }
 
   // MARK: Moving around
 
@@ -400,11 +491,18 @@ import SwiftUI
     fill()
   }
   /// The end of the article: progress is complete, as when scrolling to the end; it isn't archived.
+  /// Update, 8 December 2026: it is archived when Settings' Archive When Finished is on, and the
+  /// next article in the queue plays unless the sleep timer was set to the end of this one.
   private func finish() {
     guard let article else { return }
     let state = AppState.shared
     try? state.store?.recordReadingPosition(article.id, 1)
-    teardown()
+    let plan = ListeningFinish.plan(
+      archiveOnFinish: UserDefaults.standard.bool(forKey: ListeningFinish.archiveSettingKey),
+      alreadyArchived: state.items.first { $0.id == article.id }?.archived ?? false,
+      sleepAtEndOfArticle: sleepTimer.stopsAtEndOfArticle, hasNext: queue.hasNext)
+    if plan.archive { try? state.store?.edit(article.id, ItemPatch(archived: true)) }
+    if !(plan.advance && advance(.forward)) { teardown() }
     state.reload()
     Task { try? await state.sync() }
   }
@@ -505,7 +603,7 @@ import SwiftUI
       NowPlayingState(
         id: article.id, title: article.title, subtitle: article.site, duration: duration,
         elapsed: elapsed, speed: speed, playing: status == .playing,
-        canGoBack: index > 0, canGoForward: index + 1 < script.count))
+        canGoBack: queue.hasPrevious, canGoForward: queue.hasNext))
   }
 }
 
@@ -657,6 +755,15 @@ struct NowPlayingState {
       player?.setSpeed(event.playbackRate)
       return .success
     }
+    // Next and previous track move through the listening queue (8 December 2026).
+    handle(center.nextTrackCommand) { [weak player] _ in
+      player?.nextArticle()
+      return .success
+    }
+    handle(center.previousTrackCommand) { [weak player] _ in
+      player?.previousArticle()
+      return .success
+    }
   }
   func update(_ state: NowPlayingState) {
     var info: [String: Any] = [
@@ -669,6 +776,9 @@ struct NowPlayingState {
       MPNowPlayingInfoPropertyExternalContentIdentifier: state.id,
     ]
     if let subtitle = state.subtitle { info[MPMediaItemPropertyArtist] = subtitle }
+    let center = MPRemoteCommandCenter.shared()
+    center.nextTrackCommand.isEnabled = state.canGoForward
+    center.previousTrackCommand.isEnabled = state.canGoBack
     MPNowPlayingInfoCenter.default().nowPlayingInfo = info
   }
   func end() {
@@ -709,8 +819,9 @@ struct NowPlayingState {
         .skipBackward(preferredIntervals: [15]) { player?.skip(by: -$0) },
         .seekToPosition { player?.seek(toTime: $0) },
         .changePlaybackRate(supported: ListeningSpeed.options) { player?.setSpeed($0) },
-        .next { player?.nextSentence() }.enabled(canGoForward),
-        .previous { player?.previousSentence() }.enabled(canGoBack),
+        // Next and previous track move through the listening queue (8 December 2026).
+        .next { player?.nextArticle() }.enabled(canGoForward),
+        .previous { player?.previousArticle() }.enabled(canGoBack),
       ]
     }
     func update(_ state: NowPlayingState) {
