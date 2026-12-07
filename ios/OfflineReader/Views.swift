@@ -1028,6 +1028,8 @@ struct ReaderScreen: View {
   @State private var readingProgress = ReadingProgress()
   /// Held, not observed, like `readingProgress`; its menu item and banner observe it.
   @State private var translator = ReaderTranslator()
+  /// Held, not observed, like `translator` (HighlightViews.swift).
+  @State private var highlighter = ReaderHighlighter()
   @State private var showSettings = false
   let itemID: String
   @AppStorage("readerFontSize") private var fontSize = 20.0
@@ -1116,6 +1118,7 @@ struct ReaderScreen: View {
           }
         }
         ReaderTranslateMenuItem(translator: translator)
+        if isReadable(item) { ReaderHighlightsMenuItem(highlighter: highlighter) }
         if item.status == "bookmark" {
           Button {
             Task { await state.retryImport(item) }
@@ -1227,7 +1230,8 @@ struct ReaderScreen: View {
               onFinish: { finish(item) },
               onContext: { showContext = true },
               onSaveLink: { saveLink($0) },
-              readingProgress: readingProgress
+              readingProgress: readingProgress,
+              highlighter: highlighter
             ) { progress in
               if !finished { try? state.store?.recordReadingPosition(item.id, progress) }
             }
@@ -1235,6 +1239,9 @@ struct ReaderScreen: View {
             .readerTranslation(
               translator, itemID: item.id, url: path, store: state.store, scrollState: scrollState,
               topInset: chromeInsets.top)
+            .readerHighlights(
+              highlighter, item: item, store: state.store, translator: translator,
+              insets: chromeInsets)
             .accessibilityAction(.magicTap) { scrollState.barsHidden = false }
             .onReceive(
               NotificationCenter.default.publisher(
