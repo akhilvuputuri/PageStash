@@ -17,6 +17,8 @@ struct ArticleHeader: Equatable {
   var sources: [URL] = []
   /// Label for the reading-context link under the title, or nil when the account doesn't have it.
   var contextLabel: String? = nil
+  /// Title of the article the end-of-article card offers next, or nil to leave it out.
+  var next: String? = nil
   var payload: String {
     var data: [String: Any] = ["title": title, "kind": kind]
     let links = sources.filter { ["http", "https"].contains($0.scheme ?? "") }.prefix(5)
@@ -26,6 +28,7 @@ struct ArticleHeader: Equatable {
     if let status { data["status"] = status }
     if let finishLabel { data["finish"] = finishLabel }
     if let contextLabel { data["context"] = contextLabel }
+    if let next { data["next"] = next }
     if let author { data["author"] = author }
     if let source, ["http", "https"].contains(source.scheme ?? "") {
       data["source"] = source.absoluteString
@@ -49,6 +52,8 @@ struct ArticleHeader: Equatable {
   var translatedPosition: ((@escaping (Double?) -> Void) -> Void)?
   /// Called when the article finishes loading in the web view, first time or again.
   var onPageLoad: (() -> Void)?
+  /// Shows the system find bar over the article (ReaderTools.swift).
+  var find: (() -> Void)?
   /// Bars recede while reading down and return on scrolling up, a tap, or at either end.
   @Published var barsHidden = false
 }
@@ -73,12 +78,16 @@ struct ArticleWebView: UIViewRepresentable {
   static let actionScheme = "offline-reader-action"
   static let finishAction = URL(string: "\(actionScheme):finish")!
   static let contextAction = URL(string: "\(actionScheme):context")!
+  static let nextAction = URL(string: "\(actionScheme):next")!
   /// Only the exact injected link counts, and only while the reader is showing it.
   static func isFinishAction(_ url: URL, finishShown: Bool) -> Bool {
     finishShown && url.absoluteString == finishAction.absoluteString
   }
   static func isContextAction(_ url: URL, contextShown: Bool) -> Bool {
     contextShown && url.absoluteString == contextAction.absoluteString
+  }
+  static func isNextAction(_ url: URL, nextShown: Bool) -> Bool {
+    nextShown && url.absoluteString == nextAction.absoluteString
   }
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.colorSchemeContrast) private var contrast
@@ -101,6 +110,8 @@ struct ArticleWebView: UIViewRepresentable {
   var onFinish: (() -> Void)? = nil
   /// Opens the reading context from the link under the title.
   var onContext: (() -> Void)? = nil
+  /// Opens the article the end-of-article card offers.
+  var onNext: (() -> Void)? = nil
   /// Saves a web link from the article to the library; offered when a link is held.
   var onSaveLink: ((URL) -> Void)? = nil
   /// Receives the live scroll position for the reader's progress display.
@@ -109,6 +120,8 @@ struct ArticleWebView: UIViewRepresentable {
   var anchor: ReadingAnchor? = nil
   /// Receives the text anchor each time the position is saved.
   var onAnchor: ((ReadingAnchor) -> Void)? = nil
+  /// The article's highlights (ReaderHighlights.swift).
+  var highlighter: ReaderHighlighter? = nil
   let onProgress: (Double) -> Void
   private var tokens: ThemeTokens { ThemeTokens.resolve(selectedAppearance, colorScheme) }
   var appearance: String { tokens.name }
@@ -196,14 +209,16 @@ struct ArticleWebView: UIViewRepresentable {
       const footerKey = Symbol.for('OfflineReader.articleFooter');
       let footer = window[footerKey];
       if (footer && footer.isConnected) footer.remove();
-      if (metadata.finish) {
+      if (metadata.finish || metadata.next) {
         footer = document.createElement('footer'); footer.id='reader-footer'; window[footerKey]=footer;
         footer.style.margin='40px 0 24px'; footer.style.paddingTop='24px'; footer.style.borderTop='1px solid var(--reader-separator)'; footer.style.textAlign='center';
         const finish=document.createElement('a'); finish.textContent=metadata.finish; finish.href='\(Self.finishAction.absoluteString)';
         finish.setAttribute('role','button'); finish.style.display='inline-block'; finish.style.padding='12px 28px'; finish.style.minHeight='44px'; finish.style.boxSizing='border-box';
         finish.style.border='1.5px solid var(--reader-accent)'; finish.style.borderRadius='999px'; finish.style.textDecoration='none';
         finish.style.fontFamily='-apple-system,system-ui,sans-serif'; finish.style.fontWeight='600'; finish.style.fontSize=(17*\(scale))+'px';
-        footer.append(finish); body.append(footer);
+        if (metadata.finish) footer.append(finish);
+        if (metadata.next) footer.append(\(ReaderTools.nextCardScript(href: Self.nextAction.absoluteString, scale: scale)));
+        body.append(footer);
       }
       root.style.colorScheme='\(tokens.isDark ? "dark" : "light")';
       root.style.backgroundColor='\(tokens.page)';
@@ -236,13 +251,16 @@ struct ArticleWebView: UIViewRepresentable {
     let configuration = WKWebViewConfiguration()
     configuration.defaultWebpagePreferences.allowsContentJavaScript = false
     configuration.websiteDataStore = .nonPersistent()
-    let web = WKWebView(frame: .zero, configuration: configuration)
+    let web = ReaderWebView(frame: .zero, configuration: configuration)
+    web.highlighter = highlighter
+    highlighter?.attach(web)
     web.navigationDelegate = context.coordinator
     web.uiDelegate = context.coordinator
     web.scrollView.delegate = context.coordinator
     context.coordinator.web = web
     web.scrollView.contentInsetAdjustmentBehavior = .never
     web.isOpaque = false
+    web.isFindInteractionEnabled = true
     web.backgroundColor = .clear
     let tap = UITapGestureRecognizer(
       target: context.coordinator, action: #selector(Coordinator.toggleBars(_:)))
@@ -262,6 +280,7 @@ struct ArticleWebView: UIViewRepresentable {
       guard let web, let coordinator else { return done(nil) }
       coordinator.visibleTextFraction(web, done)
     }
+    scrollState.find = { [weak web] in web?.presentFind() }
     scrollState.evaluate = { [weak web] script, done in
       guard let web, !web.isLoading else { return done(nil) }
       web.evaluateJavaScript(script) { value, _ in done(value) }
@@ -324,6 +343,7 @@ struct ArticleWebView: UIViewRepresentable {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
       parent.scrollState.onPageLoad?()
       present(webView, progress: parent.progress, anchor: .restore(parent.anchor))
+      parent.highlighter?.pageLoaded()
     }
     func present(
       _ web: WKWebView, progress: Double, anchor: ArticleWebView.AnchorRequest = .restore(nil)
@@ -449,9 +469,11 @@ struct ArticleWebView: UIViewRepresentable {
         return
       }
       if action.navigationType == .linkActivated {
-        // The tap that opened a link must not also toggle the bars.
+        // The tap that opened a link must not also toggle the bars. WebKit can report the link
+        // before the tap recognizer fires, so the time is kept too.
         pendingToggle?.cancel()
         pendingToggle = nil
+        linkActivatedAt = Date()
         if target.scheme == ArticleWebView.actionScheme {
           if ArticleWebView.isFinishAction(target, finishShown: parent.header.finishLabel != nil) {
             parent.onFinish?()
@@ -459,9 +481,11 @@ struct ArticleWebView: UIViewRepresentable {
             target, contextShown: parent.header.contextLabel != nil)
           {
             parent.onContext?()
+          } else if ArticleWebView.isNextAction(target, nextShown: parent.header.next != nil) {
+            parent.onNext?()
           }
-        } else if ["https", "http"].contains(target.scheme ?? "") {
-          UIApplication.shared.open(target)
+        } else {
+          openInBrowser(target, from: webView)
         }
         decisionHandler(.cancel)
         return
@@ -522,7 +546,8 @@ struct ArticleWebView: UIViewRepresentable {
         setBarsHidden(false)
       }
     }
-    private var pendingToggle: DispatchWorkItem?
+    var pendingToggle: DispatchWorkItem?
+    private var linkActivatedAt = Date.distantPast
     /// A tap toggles the bars after a short wait, unless it opened a link, was the second tap of a
     /// double tap, or stopped a moving page.
     @objc func toggleBars(_ tap: UITapGestureRecognizer) {
@@ -532,6 +557,7 @@ struct ArticleWebView: UIViewRepresentable {
         return
       }
       if let scroll = (tap.view as? WKWebView)?.scrollView, scroll.isDecelerating { return }
+      if Date().timeIntervalSince(linkActivatedAt) < 0.5 { return }
       let work = DispatchWorkItem { [weak self] in
         guard let self else { return }
         self.pendingToggle = nil
@@ -539,6 +565,15 @@ struct ArticleWebView: UIViewRepresentable {
       }
       pendingToggle = work
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+      // A tap on a highlight opens its menu instead, unless the tap already opened a link.
+      (tap.view as? ReaderWebView)?.highlightTapped(at: tap.location(in: tap.view)) {
+        [weak self] in
+        guard let self, self.pendingToggle === work else { return false }
+        work.cancel()
+        self.pendingToggle = nil
+        return true
+      }
+      openTappedImage(tap, instead: work)
     }
     func gestureRecognizer(
       _ gestureRecognizer: UIGestureRecognizer,

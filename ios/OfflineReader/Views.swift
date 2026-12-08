@@ -1009,6 +1009,8 @@ struct ReaderScreen: View {
   @State private var readingProgress = ReadingProgress()
   /// Held, not observed, like `readingProgress`; its menu item and banner observe it.
   @State private var translator = ReaderTranslator()
+  /// Held, not observed, like `translator` (HighlightViews.swift).
+  @State private var highlighter = ReaderHighlighter()
   @State private var showSettings = false
   let itemID: String
   @AppStorage("readerFontSize") private var fontSize = 20.0
@@ -1018,6 +1020,8 @@ struct ReaderScreen: View {
   @State private var collection = ""
   @State private var showCollection = false
   @State private var showContext = false
+  /// What the end-of-article card offers next (`ReaderTools.nextArticle`), updated with the library.
+  @State private var nextItem: ReadingItem?
   /// The result of saving a held link: successes fade, problems stay until tapped.
   @State private var linkNotice: LinkSaveResult?
   @State private var linkNoticeDismissal: Task<Void, Never>?
@@ -1073,6 +1077,18 @@ struct ReaderScreen: View {
       dismiss()
     }
   }
+  /// Opens the end-of-article card's next article in place of this one.
+  private func openNext() {
+    guard let nextItem else { return }
+    scrollState.flush?()
+    state.readerRoute = ReaderRoute(id: nextItem.id)
+  }
+  private func refreshNext(_ items: [ReadingItem]) {
+    let store = state.store
+    nextItem = ReaderTools.nextArticle(
+      after: itemID, in: items, downloaded: { (try? store?.readerURL($0.id)) != nil },
+      position: { (try? store?.readingPosition($0.id)) ?? $0.progress })
+  }
   /// The reader's bars: Close and options at the top, display, Listen, progress and Done Reading
   /// at the bottom. Kept out of `body` so it type-checks quickly.
   @ToolbarContentBuilder private func readerToolbar(_ item: ReadingItem, offline: OfflineState)
@@ -1097,7 +1113,15 @@ struct ReaderScreen: View {
             Label("Reading Context", systemImage: "sparkles")
           }
         }
+        if isReadable(item) {
+          Button {
+            scrollState.find?()
+          } label: {
+            Label("Find in Article", systemImage: "magnifyingglass")
+          }
+        }
         ReaderTranslateMenuItem(translator: translator)
+        if isReadable(item) { ReaderHighlightsMenuItem(highlighter: highlighter) }
         if item.status == "bookmark" {
           Button {
             Task { await state.retryImport(item) }
@@ -1207,7 +1231,8 @@ struct ReaderScreen: View {
                     : offline.rawValue,
                 error: item.error, finishLabel: canFinish(item) ? "Done Reading" : nil,
                 sources: item.sources.compactMap(URL.init(string:)),
-                contextLabel: state.showsReadingContext(item) ? "Reading Context" : nil),
+                contextLabel: state.showsReadingContext(item) ? "Reading Context" : nil,
+                next: nextItem?.title),
               scrollState: scrollState,
               progress: (try? state.store?.readingPosition(item.id)) ?? item.progress,
               fontSize: fontSize,
@@ -1215,10 +1240,12 @@ struct ReaderScreen: View {
               paging: paging,
               onFinish: { finish(item) },
               onContext: { showContext = true },
+              onNext: openNext,
               onSaveLink: { saveLink($0) },
               readingProgress: readingProgress,
               anchor: savedAnchor(item.id),
-              onAnchor: anchorRecorder(item.id)
+              onAnchor: anchorRecorder(item.id),
+              highlighter: highlighter
             ) { progress in
               if !finished { try? state.store?.recordReadingPosition(item.id, progress) }
             }
@@ -1227,6 +1254,9 @@ struct ReaderScreen: View {
             .readerTranslation(
               translator, itemID: item.id, url: path, store: state.store, scrollState: scrollState,
               topInset: chromeInsets.top)
+            .readerHighlights(
+              highlighter, item: item, store: state.store, translator: translator,
+              insets: chromeInsets)
             .accessibilityAction(.magicTap) { scrollState.barsHidden = false }
             .onReceive(
               NotificationCenter.default.publisher(
@@ -1336,7 +1366,10 @@ struct ReaderScreen: View {
         finished = false
         readingProgress.update((try? state.store?.readingPosition(itemID)) ?? item?.progress ?? 0)
         SystemIntegration.didOpen(itemID)
-      }.onDisappear {
+        ScreenAwake.shared.readerOpened()
+      }.onReceive(state.$items, perform: refreshNext)
+      .onDisappear {
+        ScreenAwake.shared.readerClosed()
         if !finished { scrollState.flush?() }
         finished = true
         state.reload()
@@ -1554,6 +1587,7 @@ struct SettingsView: View {
           // A larger limit may let waiting articles download now.
           Task { try? await state.sync(forceManifest: true) }
         }
+        ReadingScreenSettings()
         AISettingsGroup()
         Section("Background Refresh") {
           Text(
@@ -1579,6 +1613,7 @@ struct SettingsView: View {
             }
           }.disabled(syncing)
         }.readerRowBackground()
+        ListeningSettings()
         PrepareForOfflineSettings()
         Section {
           NavigationLink("Assistant connections") { ConnectionsView() }
