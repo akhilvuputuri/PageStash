@@ -75,11 +75,30 @@ public enum ArticleTranslation {
     public let fingerprint: String
     /// Translated text by block index (as strings, for JSON).
     public let blocks: [String: String]
-    public init(source: String, target: String, fingerprint: String, blocks: [Int: String]) {
+    /// Translations that kept their links and emphasis, by block index, alongside their plain
+    /// text in `blocks`. Absent in translations saved before 8 December 2026.
+    public let runs: [String: [Run]]?
+    public init(
+      source: String, target: String, fingerprint: String, blocks: [Int: String],
+      runs: [Int: [Run]] = [:]
+    ) {
       self.source = source
       self.target = target
       self.fingerprint = fingerprint
       self.blocks = Dictionary(uniqueKeysWithValues: blocks.map { (String($0.key), $0.value) })
+      self.runs =
+        runs.isEmpty
+        ? nil : Dictionary(uniqueKeysWithValues: runs.map { (String($0.key), $0.value) })
+    }
+    /// The formatted translations by block index, if they were made for these blocks.
+    public func formatted(for texts: [String]) -> [Int: [Run]]? {
+      guard fingerprint == ArticleTranslation.fingerprint(texts) else { return nil }
+      var result: [Int: [Run]] = [:]
+      for (key, value) in runs ?? [:] {
+        guard let index = Int(key), texts.indices.contains(index) else { return nil }
+        result[index] = value
+      }
+      return result
     }
     /// The translations by block index, if they were made for these blocks.
     public func translations(for texts: [String]) -> [Int: String]? {
@@ -142,6 +161,144 @@ public enum ArticleTranslation {
     return detectLanguage(text)
   }
 
+  /// What to offer with a Translate Into choice (8 December 2026): into the chosen language,
+  /// unless there is none or the text is already in it; then into the first of the person's
+  /// languages, as without a choice. So with Spanish chosen, a Spanish article still offers the
+  /// iPhone's language (review fix, same day; before, it offered nothing).
+  public static func offer(source: String?, chosen: String?, preferred: [String]) -> (
+    source: String, target: String
+  )? {
+    let chosen = chosen?.trimmingCharacters(in: .whitespaces) ?? ""
+    if !chosen.isEmpty, let pair = offer(source: source, preferred: [chosen]) { return pair }
+    return offer(source: source, preferred: preferred)
+  }
+
+  /// A language the reader can translate into, for the Translation Language menu.
+  public struct LanguageChoice: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    public init(id: String, name: String) {
+      self.id = id
+      self.name = name
+    }
+  }
+
+  /// Apple's supported languages as menu choices: normalized, without repeats (by identifier and
+  /// by name, keeping the first), sorted by name in the given locale.
+  public static func choices(_ identifiers: [String], locale: Locale = .current) -> [LanguageChoice] {
+    var ids = Set<String>()
+    var names = Set<String>()
+    var result: [LanguageChoice] = []
+    for identifier in identifiers {
+      let id = normalized(identifier)
+      let label = name(id, locale: locale)
+      guard !id.isEmpty, ids.insert(id).inserted, names.insert(label).inserted else { continue }
+      result.append(LanguageChoice(id: id, name: label))
+    }
+    return result.sorted {
+      $0.name.compare($1.name, options: [.caseInsensitive], locale: locale) == .orderedAscending
+    }
+  }
+
+  // MARK: Formatting
+
+  /// A stretch of a block's text with the same formatting: the link it is in, and bold and
+  /// italic. The page script reads a block's runs; `attributed` and `runs(_:)` convert them to and
+  /// from the `AttributedString` Apple's formatting-preserving translation takes (iOS 26.4).
+  public struct Run: Codable, Equatable, Sendable {
+    public var text: String
+    public var link: String?
+    public var bold: Bool
+    public var italic: Bool
+    public init(_ text: String, link: String? = nil, bold: Bool = false, italic: Bool = false) {
+      self.text = text
+      self.link = link
+      self.bold = bold
+      self.italic = italic
+    }
+    var isPlain: Bool { link == nil && !bold && !italic }
+    func sameFormat(as other: Run) -> Bool {
+      link == other.link && bold == other.bold && italic == other.italic
+    }
+  }
+
+  /// Runs with whitespace collapsed as the page script's block text collapses it: line breaks
+  /// kept, other whitespace one space, no spaces at line ends, nothing at either end. Adjacent
+  /// runs with the same formatting are joined and empty runs dropped, so the text of the result
+  /// is the block's text.
+  public static func normalizedRuns(_ runs: [Run]) -> [Run] {
+    var result: [Run] = []
+    // Whitespace waits for the next visible character and then goes out with the formatting of
+    // the run it came from, so a space between a link and plain text isn't part of the link.
+    var pendingSpace: Run?
+    var pendingBreaks: [Run] = []
+    var started = false
+    func emit(_ character: Character, _ run: Run) {
+      if let last = result.last, last.sameFormat(as: run) {
+        result[result.count - 1].text.append(character)
+      } else {
+        var piece = run
+        piece.text = String(character)
+        result.append(piece)
+      }
+    }
+    for run in runs {
+      for character in run.text {
+        if character == "\n" {
+          pendingSpace = nil
+          if started { pendingBreaks.append(run) }
+        } else if character.isWhitespace {
+          if started, pendingBreaks.isEmpty, pendingSpace == nil { pendingSpace = run }
+        } else {
+          for origin in pendingBreaks { emit("\n", origin) }
+          if pendingBreaks.isEmpty, let origin = pendingSpace { emit(" ", origin) }
+          pendingBreaks = []
+          pendingSpace = nil
+          started = true
+          emit(character, run)
+        }
+      }
+    }
+    return result
+  }
+
+  /// Whether any run is a link or emphasised, so translating the block's runs can keep something.
+  public static func isFormatted(_ runs: [Run]) -> Bool { runs.contains { !$0.isPlain } }
+
+  /// The runs as an attributed string: links as `.link`, bold and italic as inline presentation
+  /// intents.
+  public static func attributed(_ runs: [Run]) -> AttributedString {
+    var result = AttributedString()
+    for run in runs {
+      var piece = AttributedString(run.text)
+      if let link = run.link, let url = URL(string: link) { piece.link = url }
+      var intent: InlinePresentationIntent = []
+      if run.bold { intent.insert(.stronglyEmphasized) }
+      if run.italic { intent.insert(.emphasized) }
+      if !intent.isEmpty { piece.inlinePresentationIntent = intent }
+      result += piece
+    }
+    return result
+  }
+
+  /// An attributed string's runs, keeping only web links (http and https), bold and italic.
+  public static func runs(_ text: AttributedString) -> [Run] {
+    var result: [Run] = []
+    for run in text.runs {
+      let link = run.link.flatMap { ["http", "https"].contains($0.scheme?.lowercased() ?? "") ? $0.absoluteString : nil }
+      let intent = run.inlinePresentationIntent ?? []
+      let piece = Run(
+        String(text[run.range].characters), link: link,
+        bold: intent.contains(.stronglyEmphasized), italic: intent.contains(.emphasized))
+      if let last = result.last, last.sameFormat(as: piece) {
+        result[result.count - 1].text += piece.text
+      } else if !piece.text.isEmpty {
+        result.append(piece)
+      }
+    }
+    return result
+  }
+
   /// What to offer: translating from `source` into the first of the person's languages, unless
   /// they are the same language or either is unknown.
   public static func offer(source: String?, preferred: [String]) -> (source: String, target: String)? {
@@ -192,12 +349,12 @@ public enum ArticleTranslation {
 
   /// What the sheet offers for a note: from the note's detected language into the first of the
   /// person's languages, or nil when they match or the language can't be told.
-  public static func noteOffer(_ note: ReadingContext, preferred: [String]) -> (
-    source: String, target: String
-  )? {
+  public static func noteOffer(_ note: ReadingContext, chosen: String? = nil, preferred: [String])
+    -> (source: String, target: String)?
+  {
     offer(
       source: detectLanguage(noteParts(note).map(\.text).joined(separator: "\n")),
-      preferred: preferred)
+      chosen: chosen, preferred: preferred)
   }
 
   /// A language's name for display ("French"), in the given locale.

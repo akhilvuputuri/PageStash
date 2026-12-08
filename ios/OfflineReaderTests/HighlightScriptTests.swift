@@ -213,6 +213,91 @@ import XCTest
     XCTAssertEqual(restored, [quote])
   }
 
+  /// Follow-up from review, 8 December 2026: a tap on an image inside a highlight opens the
+  /// image viewer, so the script names no highlight there.
+  func testATapOnAnImageInsideAHighlightIsNotAHit() async throws {
+    let web = makeWeb()
+    await load(
+      web,
+      """
+      <html><body><p id="p">Before <img id="pic" style="width:60px;height:60px" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="> after the image.</p></body></html>
+      """)
+    let result = try await page(web, ["mode": "text"]) as? [String: Any]
+    let text = try XCTUnwrap(result?["text"] as? String)
+    _ = try await page(web, ["mode": "paint", "spans": [["h", 0, text.utf16.count]]])
+    let image = try await center(web, "#pic")
+    let onImage = try await page(web, ["mode": "hit", "x": image[0], "y": image[1]])
+    XCTAssertTrue(onImage == nil || onImage is NSNull)
+    let words = try await run(
+      web,
+      "(() => { const t = document.getElementById('p').lastChild; const r = document.createRange(); r.setStart(t, 2); r.setEnd(t, 3); const b = r.getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; })()"
+    ) as? [Double]
+    let point = try XCTUnwrap(words)
+    let onText = try await page(web, ["mode": "hit", "x": point[0], "y": point[1]])
+    XCTAssertEqual(onText as? String, "h")
+  }
+
+  /// Opening an Ask Your Library source at its cited passage (8 December 2026): the highlighter
+  /// takes the request for its article, finds the passage once the page's text is in, and draws
+  /// and scrolls to it once the saved position is restored; a passage that isn't there leaves a
+  /// notice and draws nothing.
+  func testACitedPassageIsDrawnAfterTheRestoreAndAMissingOneIsReported() async throws {
+    let filler = (1...40).map { "<p>Filler paragraph number \($0) about nothing in particular.</p>" }
+      .joined()
+    let html =
+      "<html><body>\(filler)<p id=\"cited\">Heat pumps move heat with a refrigerant loop.</p>\(filler)</body></html>"
+
+    let web = makeWeb()
+    let highlighter = ReaderHighlighter()
+    web.highlighter = highlighter
+    highlighter.attach(web)
+    ReaderHighlighter.requestCitation(
+      itemID: "cited-item", passage: "Heat pumps move heat\n\nwith a refrigerant loop.",
+      answer: "A refrigerant loop.")
+    highlighter.prepare(itemID: "cited-item", store: nil, translator: ReaderTranslator())
+    await load(web, html)
+    highlighter.pageLoaded()
+    try await waitFor { highlighter.canPaint != nil }
+    let early = try await run(web, "CSS.highlights.has('reader-cited')")
+    XCTAssertEqual(early as? Bool, false, "Nothing is drawn before the saved position is restored")
+    highlighter.restoredPosition()
+    var drawn: [String] = []
+    let deadline = ContinuousClock.now + .seconds(10)
+    while ContinuousClock.now < deadline {
+      drawn =
+        try await run(
+          web, "Array.from(CSS.highlights.get('reader-cited') || []).map(r => r.toString())")
+        as? [String] ?? []
+      if !drawn.isEmpty { break }
+      try await Task.sleep(nanoseconds: 50_000_000)
+    }
+    XCTAssertEqual(drawn, ["Heat pumps move heat with a refrigerant loop."])
+    XCTAssertNil(highlighter.citationNotice)
+    // The scroll may be smooth (Reduce Motion off): wait for it to move.
+    var scrolled = 0.0
+    let scrollDeadline = ContinuousClock.now + .seconds(5)
+    while ContinuousClock.now < scrollDeadline, scrolled == 0 {
+      scrolled = try await run(web, "window.scrollY") as? Double ?? 0
+      try await Task.sleep(nanoseconds: 50_000_000)
+    }
+    XCTAssertGreaterThan(scrolled, 0)
+
+    // Another article, whose text doesn't contain the passage.
+    let other = makeWeb()
+    let missing = ReaderHighlighter()
+    other.highlighter = missing
+    missing.attach(other)
+    ReaderHighlighter.requestCitation(
+      itemID: "other-item", passage: "A sentence that is nowhere in this page at all.", answer: "")
+    missing.prepare(itemID: "other-item", store: nil, translator: ReaderTranslator())
+    await load(other, html)
+    missing.pageLoaded()
+    try await waitFor { missing.citationNotice != nil }
+    missing.restoredPosition()
+    let none = try await run(other, "CSS.highlights.has('reader-cited')")
+    XCTAssertEqual(none as? Bool, false)
+  }
+
   func testHighlighterSavesMergesAndReFindsAfterReExtraction() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
