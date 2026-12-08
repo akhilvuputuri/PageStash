@@ -1217,6 +1217,13 @@ struct ReaderScreen: View {
       }
     }
   }
+  /// The article's text anchor (ArticleWebView+Anchor.swift); plain calls keep `body` quick to type-check.
+  private func savedAnchor(_ id: String) -> ReadingAnchor? {
+    (try? state.store?.readingAnchor(id)) ?? nil
+  }
+  private func anchorRecorder(_ id: String) -> (ReadingAnchor) -> Void {
+    { [store = state.store] anchor in try? store?.recordReadingAnchor(id, anchor) }
+  }
   private func dismissLinkNotice() {
     linkNoticeDismissal?.cancel()
     withAnimation(reduceMotion ? nil : .default) { linkNotice = nil }
@@ -1250,10 +1257,13 @@ struct ReaderScreen: View {
               onContext: { showContext = true },
               onNext: openNext,
               onSaveLink: { saveLink($0) },
-              readingProgress: readingProgress
+              readingProgress: readingProgress,
+              anchor: savedAnchor(item.id),
+              onAnchor: anchorRecorder(item.id)
             ) { progress in
               if !finished { try? state.store?.recordReadingPosition(item.id, progress) }
             }
+            .readerTypography()
             .ignoresSafeArea(edges: .vertical)
             .readerTranslation(
               translator, itemID: item.id, url: path, store: state.store, scrollState: scrollState,
@@ -1473,9 +1483,11 @@ struct ReaderDisplaySheet: View {
             Text("Light").tag("light")
             Text("Sepia").tag("sepia")
             Text("Dark").tag("dark")
+            Text("Black").tag("black")
             Text("System").tag("system")
           }.pickerStyle(.segmented)
         }.readerRowBackground()
+        ReaderTypographySection()
         Section {
           Toggle("Page by Page", isOn: $paging)
         } footer: {
@@ -1550,10 +1562,11 @@ struct SettingsView: View {
             Text("Light").tag("light")
             Text("Sepia").tag("sepia")
             Text("Dark").tag("dark")
+            Text("Black").tag("black")
             Text("System").tag("system")
           }
           Text(
-            "Applies throughout PageStash. Sepia uses warm off-white pages with softer brown text; System follows your iPhone's Light or Dark setting. While reading, Aa also changes the theme and text size."
+            "Applies throughout PageStash. Sepia uses warm off-white pages with softer brown text; Black is Dark with true black pages; System follows your iPhone's Light or Dark setting. While reading, Aa also changes the theme and text size."
           )
           .font(.footnote).foregroundStyle(tokens.secondaryInk.color)
         }.readerRowBackground()

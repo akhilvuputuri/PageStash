@@ -26,7 +26,7 @@ struct ThemeTokens: Equatable {
   let accent: Ink
   let warning: Ink
   let separator: String
-  var isDark: Bool { name == "dark" }
+  var isDark: Bool { name == "dark" || name == "black" }
   /// Follow the system light/dark setting unless someone picks a theme.
   static let defaultAppearance = "system"
   /// Library, Settings and Imports keep the system background unless the theme paints its own page.
@@ -53,8 +53,13 @@ struct ThemeTokens: Equatable {
     link: Ink(normal: "#8ab4f8", contrast: "#b3cefa"),
     accent: Ink(normal: "#e0763f", contrast: "#f09a6c"),
     warning: Ink(normal: "#ffb340", contrast: "#ffcc80"), separator: "#ebebf529")
+  /// Dark with a true black page, which an OLED screen leaves unlit. Inks are Dark's.
+  static let black = ThemeTokens(
+    name: "black", page: "#000000", surface: nil, ink: dark.ink, secondaryInk: dark.secondaryInk,
+    link: dark.link, accent: dark.accent, warning: dark.warning, separator: dark.separator)
   static func resolve(_ appearance: String, _ colorScheme: ColorScheme) -> ThemeTokens {
     if appearance == "sepia" { return .sepia }
+    if appearance == "black" { return .black }
     return colorScheme == .dark ? .dark : .light
   }
 }
@@ -88,7 +93,7 @@ struct ReaderTheme: ViewModifier {
   @AppStorage("appearance") private var appearance = ThemeTokens.defaultAppearance
   private var interfaceStyle: UIUserInterfaceStyle {
     switch appearance {
-    case "dark": return .dark
+    case "dark", "black": return .dark
     case "system": return .unspecified
     default: return .light
     }
@@ -126,7 +131,7 @@ struct ReaderRowBackground: ViewModifier {
   }
 }
 extension View {
-  /// The chosen theme (Light, Sepia, Dark or System), applied at every presentation root.
+  /// The chosen theme (Light, Sepia, Dark, Black or System), applied at every presentation root.
   func readerTheme() -> some View { modifier(ReaderTheme()) }
   func readerFormBackground() -> some View { modifier(ReaderFormBackground()) }
   func readerRowBackground() -> some View { modifier(ReaderRowBackground()) }
