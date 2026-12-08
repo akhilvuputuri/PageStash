@@ -80,6 +80,8 @@ public enum LibraryQuestion {
     public let title: String
     public let site: String?
     public let passages: [String]
+    /// The passages are the article's own text, not its note's gist, so they can be found in it.
+    public let quotable: Bool
   }
 
   /// A source the answer cited, checked against what was supplied.
@@ -88,8 +90,13 @@ public enum LibraryQuestion {
     public let articleID: String
     public let title: String
     public let site: String?
-    /// The first passage given to the model from this article, so the reader sees what was used.
+    /// The passage given to the model from this article that shares the most words with the
+    /// answer (the first one when none does), so the reader sees what was used. Before
+    /// 8 December 2026 it was always the first passage.
     public let passage: String
+    /// `passage` is the article's own text (not its note's gist), so the reader can open the
+    /// article at it (`CitedPassage`).
+    public let quotable: Bool
     public var id: String { articleID }
   }
 
@@ -253,7 +260,7 @@ public enum LibraryQuestion {
       result.append(
         Source(
           number: result.count + 1, articleID: article.id, title: article.title,
-          site: article.site, passages: passages))
+          site: article.site, passages: passages, quotable: !(article.text ?? "").isEmpty))
     }
     return result
   }
@@ -322,7 +329,7 @@ public enum LibraryQuestion {
           let source = sources[number - 1]
           return Citation(
             number: number, articleID: source.articleID, title: source.title, site: source.site,
-            passage: source.passages.first ?? "")
+            passage: CitedPassage.best(source.passages, answer: text), quotable: source.quotable)
         }
     return Answer(text: text, citations: citations, complete: complete, saysNotFound: notFound)
   }

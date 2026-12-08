@@ -41,6 +41,14 @@ import WebKit
   weak var undoManager: UndoManager?
   /// Space under the reader's bars, for scrolling a highlight into view.
   var insets = (top: 0.0, bottom: 0.0)
+  /// A cited passage to show once the page's text is in and its saved position restored.
+  private var citation: CitedPassageRequest?
+  private var citedSpan: HighlightAnchoring.Span?
+  private var citationShown = false
+  /// Set when the reader finished putting the page at its saved position (ArticleWebView).
+  private var positionRestored = false
+  /// Shown over the article when a cited passage isn't in this version of it.
+  @Published var citationNotice: String?
 
   func prepare(itemID: String, store: LocalStore?, translator: ReaderTranslator) {
     prepare(itemID: itemID, store: store, phases: translator.$phase.eraseToAnyPublisher())
@@ -70,6 +78,7 @@ import WebKit
     }
     guard itemID != self.itemID else { return }
     self.itemID = itemID
+    citation = Self.takeCitation(for: itemID)
     highlights = (try? store?.highlights(itemID)) ?? []
     articleNote = (try? store?.articleNote(itemID)) ?? ""
     relocate()
@@ -81,6 +90,8 @@ import WebKit
   func pageLoaded() {
     page = nil
     spans = [:]
+    citedSpan = nil
+    positionRestored = false
     run(["mode": "text"]) { [weak self] value in
       guard let self, let result = value as? [String: Any], let text = result["text"] as? String
       else { return }
@@ -209,6 +220,64 @@ import WebKit
     ])
   }
 
+  // MARK: Cited passage
+
+  /// The passage an Ask Your Library source cited, for the next reader that opens its article.
+  /// Kept only briefly, like `AppState`'s pending open, so it can't apply to a much later open.
+  struct CitedPassageRequest {
+    let itemID: String
+    let passage: String
+    let answer: String
+    let until: Date
+  }
+  private static var pendingCitation: CitedPassageRequest?
+
+  /// Asks the next reader of `itemID` to open at `passage` (8 December 2026).
+  static func requestCitation(itemID: String, passage: String, answer: String) {
+    pendingCitation = CitedPassageRequest(
+      itemID: itemID, passage: passage, answer: answer, until: Date().addingTimeInterval(30))
+  }
+
+  private static func takeCitation(for itemID: String) -> CitedPassageRequest? {
+    guard let pending = pendingCitation, pending.itemID == itemID else { return nil }
+    pendingCitation = nil
+    return pending.until > Date() ? pending : nil
+  }
+
+  /// The reader finished putting the page at its saved position: the cited passage, if found,
+  /// can be shown now without the restore moving it away again.
+  func restoredPosition() {
+    positionRestored = true
+    showCitation()
+  }
+
+  private func locateCitation(in page: [UInt16]) {
+    guard let citation, !citationShown, citedSpan == nil else { return }
+    citedSpan = CitedPassage.locate(passage: citation.passage, answer: citation.answer, in: page)
+    if citedSpan == nil {
+      self.citation = nil
+      citationNotice =
+        "Couldn't find the cited passage in this version of the article, so it's open where you left off."
+      UIAccessibility.post(notification: .announcement, argument: citationNotice)
+    }
+    showCitation()
+  }
+
+  /// Scrolls to the cited passage and draws it for a few seconds, once per opening.
+  private func showCitation() {
+    guard let span = citedSpan, positionRestored, showingOriginal, !citationShown else { return }
+    citationShown = true
+    citation = nil
+    run([
+      "mode": "cite", "start": span.start, "end": span.end, "top": insets.top,
+      "bottom": insets.bottom, "smooth": !UIAccessibility.isReduceMotionEnabled,
+    ])
+    UIAccessibility.post(notification: .announcement, argument: "Showing the cited passage")
+    DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+      self?.run(["mode": "cite"])
+    }
+  }
+
   // MARK: Export
 
   func markdown(for item: ReadingItem, note: String) -> String {
@@ -239,6 +308,7 @@ import WebKit
     spans = HighlightAnchoring.locate(highlights, in: page)
     setHighlights(highlights)
     paint()
+    locateCitation(in: page)
   }
 
   private func paint() {
@@ -274,7 +344,8 @@ import WebKit
   /// and footer, whitespace removed, with each character's node and offset. `paint` turns spans
   /// of that text into ranges and draws them; `selection` measures the selection in the same
   /// text and clears it; `textOf` reads a span's text as shown; `scroll` brings a highlight into
-  /// view; `hit` names the highlight under a point, but not on a link.
+  /// view; `hit` names the highlight under a point, but not on a link or an image; `cite` draws
+  /// and scrolls to a cited passage, or clears it.
   static func script(_ parameters: [String: Any]) -> String {
     let json = String(
       decoding: (try? JSONSerialization.data(withJSONObject: parameters)) ?? Data("{}".utf8),
@@ -334,10 +405,27 @@ import WebKit
         window.scrollTo({top: Math.max(0, window.scrollY + r.top - (top + (bottom - top) * 0.25)), behavior: p.smooth ? 'smooth' : 'auto'});
         return true;
       }
+      if (p.mode === 'cite') {
+        // The cited passage, drawn apart from the reader's own highlights and scrolled to a
+        // quarter of the way down; without a span, clears it.
+        if (!document.getElementById('reader-cited-style') && document.head) {
+          const style = document.createElement('style'); style.id = 'reader-cited-style';
+          style.textContent = '::highlight(reader-cited){background-color:rgba(10,132,255,0.3);}';
+          document.head.append(style);
+        }
+        if (!valid(p.start, p.end)) { if (registry) registry.delete('reader-cited'); return false; }
+        const range = charRange(p.start, p.end);
+        if (registry) registry.set('reader-cited', new Highlight(range));
+        const r = range.getBoundingClientRect();
+        const top = p.top, bottom = window.innerHeight - p.bottom;
+        window.scrollTo({top: Math.max(0, window.scrollY + r.top - (top + (bottom - top) * 0.25)), behavior: p.smooth ? 'smooth' : 'auto'});
+        return true;
+      }
       if (p.mode === 'hit') {
         // A tap on a link opens the link, never the highlight's menu.
         const target = document.elementFromPoint(p.x, p.y);
-        if (target && target.closest('a[href]')) return null;
+        // So does a tap on an image, which opens the image viewer (8 December 2026).
+        if (target && (target.closest('a[href]') || target.closest('img'))) return null;
         for (const [id, range] of m.marks) {
           for (const b of range.getClientRects()) {
             if (p.x >= b.left - 2 && p.x <= b.right + 2 && p.y >= b.top - 2 && p.y <= b.bottom + 2) return id;
