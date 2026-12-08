@@ -126,6 +126,9 @@ struct QuickLookupSheet: View {
         last = partial
         explanation = QuickLookup.cleaned(partial)
       }
+      // Closing the sheet mid-answer cancels the task, and the stream then just ends: don't
+      // finish or announce an answer nobody is looking at.
+      guard !Task.isCancelled else { return }
       explanation = QuickLookup.finished(last)
       if explanation.isEmpty { message = LocalModelError.emptyAnswer.localizedDescription }
     } catch is CancellationError {

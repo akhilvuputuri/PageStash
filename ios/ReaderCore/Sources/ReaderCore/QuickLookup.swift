@@ -174,9 +174,12 @@ public enum QuickLookup {
     return lines.joined(separator: "\n")
   }
 
-  /// The answer cap: about 1.35 tokens per English word for the words the instructions ask for,
-  /// and room for punctuation. Text in other languages can cost more; a cut-off answer is kept.
-  public static var maxAnswerTokens: Int { (explanationWords * 135 + 99) / 100 + 20 }
+  /// The answer cap: about 1.35 tokens per English word for the words the instructions ask for
+  /// (68 for 50 words), three times that because the answer is written in the sentence's
+  /// language, which can cost up to three times English (the rule `LibraryQuestion.answerTokens`
+  /// uses), and room for punctuation: 224. A cut-off answer is still kept. Review fix,
+  /// 8 December 2026 (it was 88, which a French, German or CJK answer could exceed).
+  public static var maxAnswerTokens: Int { (explanationWords * 135 + 99) / 100 * 3 + 20 }
 
   /// The answer as shown while it streams: no surrounding whitespace, Markdown emphasis or label.
   public static func cleaned(_ answer: String) -> String {

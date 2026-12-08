@@ -126,8 +126,9 @@ final class QuickLookupTests: XCTestCase {
       """)
     XCTAssertFalse(QuickLookup.prompt(found, title: "").contains("Article:"))
     XCTAssertTrue(QuickLookup.instructions.contains("at most \(QuickLookup.explanationWords) words"))
-    // 50 words at about 1.35 tokens each, plus room for punctuation.
-    XCTAssertEqual(QuickLookup.maxAnswerTokens, 88)
+    // 50 words at about 1.35 tokens each (68), up to three times that in other languages,
+    // plus room for punctuation.
+    XCTAssertEqual(QuickLookup.maxAnswerTokens, 224)
   }
 
   func testTheAnswerIsCleanedAndACutOffAnswerSaysSo() {
