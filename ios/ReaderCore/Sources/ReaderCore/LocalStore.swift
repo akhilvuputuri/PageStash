@@ -32,6 +32,11 @@ public final class LocalStore: @unchecked Sendable {
     try execute(
       "CREATE TABLE IF NOT EXISTS translations(item TEXT,version INTEGER,pair TEXT,json TEXT NOT NULL,PRIMARY KEY(item,version,pair))"
     )
+    // Highlights and notes (8 December 2026): the reader's own words, kept through download
+    // removal and new versions (highlights are re-found by text); removed with the article.
+    try execute("CREATE TABLE IF NOT EXISTS highlights(id TEXT PRIMARY KEY,item TEXT NOT NULL,json TEXT NOT NULL)")
+    try execute("CREATE INDEX IF NOT EXISTS highlights_item ON highlights(item)")
+    try execute("CREATE TABLE IF NOT EXISTS article_notes(item TEXT PRIMARY KEY,note TEXT NOT NULL)")
   }
   deinit { sqlite3_close(db) }
   private func synchronized<T>(_ action: () throws -> T) rethrows -> T {
@@ -139,6 +144,7 @@ public final class LocalStore: @unchecked Sendable {
         try? execute("DELETE FROM lengths WHERE id=?", [item.id])
         try? execute("DELETE FROM contexts WHERE item=?", [item.id])
         try? execute("DELETE FROM translations WHERE item=?", [item.id])
+        try? deleteNotes(item.id)
         try? unpin(item.id)
       }
     }
@@ -175,6 +181,7 @@ public final class LocalStore: @unchecked Sendable {
         try execute("DELETE FROM lengths WHERE id=?", [id])
         try execute("DELETE FROM contexts WHERE item=?", [id])
         try execute("DELETE FROM translations WHERE item=?", [id])
+        try deleteNotes(id)
       }
     }
   }
@@ -560,6 +567,64 @@ public final class LocalStore: @unchecked Sendable {
           String(decoding: try encoder.encode(translation), as: UTF8.self),
         ])
     }
+  }
+  /// The article's highlights, in the order they were saved (`HighlightAnchoring.ordered` puts
+  /// them in reading order).
+  public func highlights(_ id: String) throws -> [Highlight] {
+    try synchronized {
+      try rows("SELECT json FROM highlights WHERE item=?", [id]).map {
+        try decoder.decode(Highlight.self, from: Data($0[0].utf8))
+      }.sorted { $0.createdAt < $1.createdAt }
+    }
+  }
+  /// Saves a highlight (new or edited) and, in the same transaction, removes the highlights it
+  /// replaces (merged into it).
+  public func saveHighlight(_ highlight: Highlight, replacing replaced: [String] = []) throws {
+    try synchronized {
+      guard let current = try item(highlight.itemId), !current.deleted else {
+        throw ReaderError.missingItem
+      }
+      try execute("BEGIN IMMEDIATE")
+      do {
+        for id in replaced where id != highlight.id {
+          try execute("DELETE FROM highlights WHERE id=? AND item=?", [id, highlight.itemId])
+        }
+        try execute(
+          "INSERT INTO highlights(id,item,json) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET json=excluded.json",
+          [
+            highlight.id, highlight.itemId,
+            String(decoding: try encoder.encode(highlight), as: UTF8.self),
+          ])
+        try execute("COMMIT")
+      } catch {
+        try? execute("ROLLBACK")
+        throw error
+      }
+    }
+  }
+  public func deleteHighlight(_ id: String) throws {
+    try synchronized { try execute("DELETE FROM highlights WHERE id=?", [id]) }
+  }
+  /// The reader's note on the whole article, or nil.
+  public func articleNote(_ id: String) throws -> String? {
+    try synchronized { try rows("SELECT note FROM article_notes WHERE item=?", [id]).first?.first }
+  }
+  /// Saves the article note; an empty or whitespace-only note removes it.
+  public func saveArticleNote(_ note: String, for id: String) throws {
+    try synchronized {
+      guard note.contains(where: { !$0.isWhitespace }) else {
+        try execute("DELETE FROM article_notes WHERE item=?", [id])
+        return
+      }
+      guard let current = try item(id), !current.deleted else { throw ReaderError.missingItem }
+      try execute(
+        "INSERT INTO article_notes(item,note) VALUES(?,?) ON CONFLICT(item) DO UPDATE SET note=excluded.note",
+        [id, note])
+    }
+  }
+  private func deleteNotes(_ id: String) throws {
+    try execute("DELETE FROM highlights WHERE item=?", [id])
+    try execute("DELETE FROM article_notes WHERE item=?", [id])
   }
   /// Removes an article's files at the reader's request. Its automatic download pauses until the
   /// reader asks for it again, so it isn't fetched straight back.

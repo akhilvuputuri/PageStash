@@ -120,6 +120,8 @@ struct ArticleWebView: UIViewRepresentable {
   var anchor: ReadingAnchor? = nil
   /// Receives the text anchor each time the position is saved.
   var onAnchor: ((ReadingAnchor) -> Void)? = nil
+  /// The article's highlights (ReaderHighlights.swift).
+  var highlighter: ReaderHighlighter? = nil
   let onProgress: (Double) -> Void
   private var tokens: ThemeTokens { ThemeTokens.resolve(selectedAppearance, colorScheme) }
   var appearance: String { tokens.name }
@@ -249,7 +251,9 @@ struct ArticleWebView: UIViewRepresentable {
     let configuration = WKWebViewConfiguration()
     configuration.defaultWebpagePreferences.allowsContentJavaScript = false
     configuration.websiteDataStore = .nonPersistent()
-    let web = WKWebView(frame: .zero, configuration: configuration)
+    let web = ReaderWebView(frame: .zero, configuration: configuration)
+    web.highlighter = highlighter
+    highlighter?.attach(web)
     web.navigationDelegate = context.coordinator
     web.uiDelegate = context.coordinator
     web.scrollView.delegate = context.coordinator
@@ -339,6 +343,7 @@ struct ArticleWebView: UIViewRepresentable {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
       parent.scrollState.onPageLoad?()
       present(webView, progress: parent.progress, anchor: .restore(parent.anchor))
+      parent.highlighter?.pageLoaded()
     }
     func present(
       _ web: WKWebView, progress: Double, anchor: ArticleWebView.AnchorRequest = .restore(nil)
@@ -560,6 +565,14 @@ struct ArticleWebView: UIViewRepresentable {
       }
       pendingToggle = work
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+      // A tap on a highlight opens its menu instead, unless the tap already opened a link.
+      (tap.view as? ReaderWebView)?.highlightTapped(at: tap.location(in: tap.view)) {
+        [weak self] in
+        guard let self, self.pendingToggle === work else { return false }
+        work.cancel()
+        self.pendingToggle = nil
+        return true
+      }
       openTappedImage(tap, instead: work)
     }
     func gestureRecognizer(
