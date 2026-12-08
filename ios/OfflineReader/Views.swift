@@ -575,7 +575,12 @@ struct LibraryList: View {
       ToolbarItem(placement: .topBarTrailing) {
         LibraryFilterMenu(
           collections: collections, topics: topics, collection: $collection, topic: $topic,
-          sort: $sort, select: { editMode = .active })
+          sort: $sort,
+          select: {
+            // A fresh selection: the List keeps its binding outside selection mode too.
+            selection = []
+            editMode = .active
+          })
       }
     }
   }

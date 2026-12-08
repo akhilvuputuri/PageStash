@@ -140,6 +140,7 @@ public final class LocalStore: @unchecked Sendable {
         try? execute("DELETE FROM contexts WHERE item=?", [item.id])
         try? execute("DELETE FROM translations WHERE item=?", [item.id])
         try? unpin(item.id)
+        try? execute("DELETE FROM meta WHERE key=?", ["favourite:\(item.id)"])
       }
     }
   }
@@ -175,6 +176,8 @@ public final class LocalStore: @unchecked Sendable {
         try execute("DELETE FROM lengths WHERE id=?", [id])
         try execute("DELETE FROM contexts WHERE item=?", [id])
         try execute("DELETE FROM translations WHERE item=?", [id])
+        // A permanently deleted article's local star goes with it (8 December 2026).
+        try execute("DELETE FROM meta WHERE key=?", ["favourite:\(id)"])
       }
     }
   }

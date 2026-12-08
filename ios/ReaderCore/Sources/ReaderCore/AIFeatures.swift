@@ -61,9 +61,21 @@ public enum AIFeatures {
   }
 
   /// The instruction the note prompt carries: the chosen language by its English name, or the
-  /// article's own language (the default).
+  /// article's own language (the default). A script goes in parentheses
+  /// ("Chinese (Simplified Han)"), because the display name's comma ("Chinese, Simplified") would read as a list in the prompt.
   public static func instruction(language: String?) -> String {
     guard let language, !language.isEmpty else { return "the article's language" }
-    return name(language, locale: Locale(identifier: "en_US"))
+    let english = Locale(identifier: "en_US")
+    let parts = Locale.Language(identifier: language)
+    guard let code = parts.languageCode?.identifier,
+      let base = english.localizedString(forLanguageCode: code)
+    else { return name(language, locale: english) }
+    // Only a script the identifier names ("zh-Hans"); `Locale.Language.script` would also infer
+    // one for plain "en".
+    let subtags: [String] = language.components(separatedBy: "-")
+    guard let script = subtags.dropFirst().first(where: { (tag: String) in tag.count == 4 }),
+      let scriptName = english.localizedString(forScriptCode: script)
+    else { return base }
+    return "\(base) (\(scriptName))"
   }
 }

@@ -91,6 +91,25 @@ final class LibraryManagementTests: XCTestCase {
     XCTAssertEqual(try LocalStore(root: root).favourites(), ["a", "c"])
   }
 
+  func testPermanentDeleteDropsTheFavourite() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try LocalStore(root: root)
+    let local = ReadingItem(id: UUID().uuidString, title: "Local", assets: [])
+    let synced = ReadingItem(id: UUID().uuidString, title: "Synced", assets: [])
+    let kept = ReadingItem(id: UUID().uuidString, title: "Kept", assets: [])
+    try store.apply(LibraryPage(items: [local, synced, kept], cursor: 1))
+    try store.setFavourite([local.id, synced.id, kept.id], true)
+    // Moving to Trash keeps the star, so Restore brings it back.
+    try store.edit(kept.id, ItemPatch(trashed: true))
+    // Deleted here (Delete Permanently), and deleted elsewhere (a synced tombstone).
+    try store.edit(local.id, ItemPatch(deleted: true))
+    var tombstone = synced
+    tombstone.deleted = true
+    try store.apply(LibraryPage(items: [tombstone], cursor: 2))
+    XCTAssertEqual(store.favourites(), [kept.id])
+  }
+
   // MARK: AI settings
 
   func testAIFeaturesAreOnUnlessTurnedOff() throws {
@@ -124,6 +143,8 @@ final class LibraryManagementTests: XCTestCase {
     XCTAssertTrue(
       LocalPrompts.noteInstructions(hasHistory: true, language: "fr").contains(
         "Write every field in French"))
+    XCTAssertEqual(AIFeatures.instruction(language: "zh-Hans"), "Chinese (Simplified Han)")
+    XCTAssertEqual(AIFeatures.instruction(language: "en"), "English")
     let model = FakeModel { _, _ in "SUMMARY: Un résumé." }
     _ = try await LocalReadingContext.write(
       article: LocalArticle(id: "i", contentVersion: 1, title: "T", site: nil, text: "Text."),

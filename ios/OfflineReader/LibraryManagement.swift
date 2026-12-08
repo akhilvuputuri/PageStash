@@ -23,36 +23,51 @@ enum LibraryManagement {
 
 extension AppState {
   /// The same edit for several articles, then one reload and one sync, rather than one each.
-  func edit(_ targets: [ReadingItem], _ patch: ItemPatch) {
-    guard let store, !targets.isEmpty else { return }
-    do {
-      for item in targets { try store.edit(item.id, patch) }
-    } catch { message = error.localizedDescription }
+  /// Returns the articles it changed: one that fails (removed by a sync meanwhile, say) doesn't
+  /// stop the rest, and the status line reports the first error.
+  @discardableResult func edit(_ targets: [ReadingItem], _ patch: ItemPatch) -> [String] {
+    guard let store, !targets.isEmpty else { return [] }
+    var changed: [String] = []
+    var failure: Error?
+    for item in targets {
+      do {
+        try store.edit(item.id, patch)
+        changed.append(item.id)
+      } catch {
+        failure = failure ?? error
+      }
+    }
     reload()
     Task { try? await sync() }
+    if let failure { message = failure.localizedDescription }
+    return changed
   }
   /// Adds every article to a collection, as Add to Collection does for one. Articles already in
   /// 20 collections are left out, and the status line says how many.
   func addToCollection(_ targets: [ReadingItem], name: String) {
     guard let store else { return }
     var full = 0
-    do {
-      for item in targets {
-        // The current copy: a sync may have changed collections while the prompt was open.
-        let current = items.first { $0.id == item.id } ?? item
-        guard let collections = LibraryArrangement.adding(collection: name, to: current.collections)
-        else {
-          full += 1
-          continue
-        }
-        if collections != current.collections {
-          try store.edit(current.id, ItemPatch(collections: collections))
-        }
+    var failure: Error?
+    for item in targets {
+      // The current copy: a sync may have changed collections while the prompt was open.
+      let current = items.first { $0.id == item.id } ?? item
+      guard let collections = LibraryArrangement.adding(collection: name, to: current.collections)
+      else {
+        full += 1
+        continue
       }
-    } catch { message = error.localizedDescription }
+      guard collections != current.collections else { continue }
+      do {
+        try store.edit(current.id, ItemPatch(collections: collections))
+      } catch {
+        failure = failure ?? error
+      }
+    }
     reload()
     Task { try? await sync() }
-    if full > 0 {
+    if let failure {
+      message = failure.localizedDescription
+    } else if full > 0 {
       message =
         "\(full) \(full == 1 ? "article is" : "articles are") already in 20 collections, the most an article can be in."
     }
@@ -355,7 +370,10 @@ struct LibrarySelection: ViewModifier {
         .font(.headline)
     }
     ToolbarItem(placement: .topBarTrailing) {
-      Button("Done") { editMode = .inactive }.fontWeight(.semibold)
+      Button("Done") {
+        selection = []
+        editMode = .inactive
+      }.fontWeight(.semibold)
     }
     ToolbarItemGroup(placement: .bottomBar) {
       bulkActions
@@ -404,11 +422,19 @@ struct LibrarySelection: ViewModifier {
   private func perform(_ kind: BulkUndo.Kind) {
     let targets = selected
     guard !targets.isEmpty else { return }
+    let changed: [String]
     switch kind {
-    case .archive(let to): state.edit(targets, ItemPatch(archived: to))
-    case .trash: state.edit(targets, ItemPatch(trashed: true))
+    case .archive(let to): changed = state.edit(targets, ItemPatch(archived: to))
+    case .trash: changed = state.edit(targets, ItemPatch(trashed: true))
     }
-    let done = BulkUndo(ids: Set(targets.map(\.id)), kind: kind)
+    // The banner and Undo name only the articles that actually changed.
+    // Nothing changed (the status line says why): no success haptic and no banner.
+    guard !changed.isEmpty else {
+      selection = []
+      editMode = .inactive
+      return
+    }
+    let done = BulkUndo(ids: Set(changed), kind: kind)
     undo = done
     undoManager?.registerUndo(withTarget: state) { _ in revert(done) }
     undoManager?.setActionName(done.undoLabel.replacingOccurrences(of: "Undo ", with: ""))
@@ -424,6 +450,7 @@ struct LibrarySelection: ViewModifier {
   }
   private func finish() {
     commits += 1
+    selection = []
     editMode = .inactive
   }
 

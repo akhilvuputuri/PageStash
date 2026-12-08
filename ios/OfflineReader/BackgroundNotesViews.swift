@@ -94,11 +94,17 @@ struct ChargingRunStatus: View {
 struct PrepareForOfflineSettings: View {
   @ObservedObject private var notes = BackgroundNotes.shared
   @Environment(\.themeTokens) private var tokens
+  /// Settings' AI switch (8 December 2026): while it's off, no notes are written.
+  @AppStorage(AIFeatures.enabledKey) private var aiEnabled = true
 
   private var footer: String {
     // Only builds with the iOS 26 SDK can continue in the background (`BackgroundNotes`).
     #if compiler(>=6.2)
       if #available(iOS 26.0, *) {
+        guard aiEnabled else {
+          return
+            "Downloads unread articles. AI features are off, so it doesn't write notes. It keeps going if you leave PageStash, with its progress shown by iOS, where you can also cancel it."
+        }
         return
           "Downloads unread articles and writes their missing notes on this iPhone. It keeps going if you leave PageStash, with its progress shown by iOS, where you can also cancel it."
       }
