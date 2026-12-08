@@ -1624,6 +1624,7 @@ struct SettingsView: View {
             }
           }.disabled(syncing)
         }.readerRowBackground()
+        ListeningSettings()
         ChargingNotesSettings()
         PrepareForOfflineSettings()
         Section {
