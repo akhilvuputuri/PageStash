@@ -401,5 +401,27 @@ final class LocalStoreTests: XCTestCase {
     XCTAssertTrue(try store.undoReading(newer.id))
     XCTAssertTrue(try XCTUnwrap(store.item(first.id)).archived)
   }
-
+  func testReadingAnchorIsLocalAndFollowsOnlyItsOwnPosition() throws {
+    let item = ReadingItem(id: UUID().uuidString, title: "Anchored", assets: [])
+    var store: LocalStore? = try LocalStore(root: root)
+    try store!.apply(LibraryPage(items: [item], cursor: 1))
+    XCTAssertNil(try store!.readingAnchor(item.id))
+    try store!.recordReadingPosition(item.id, 0.42)
+    let anchor = try XCTUnwrap(ReadingAnchor(index: 7, offset: 0.25, progress: 0.42))
+    try store!.recordReadingAnchor(item.id, anchor)
+    store = nil
+    let reopened = try LocalStore(root: root)
+    XCTAssertEqual(try reopened.readingAnchor(item.id), anchor)
+    // Only the fraction is synced; the anchor stays out of pending edits.
+    let patch = try XCTUnwrap(reopened.pendingEdits().first?.patch)
+    XCTAssertEqual(patch.progress, 0.42)
+    XCTAssertNil(patch.archived)
+    XCTAssertNil(patch.collections)
+    // Finishing keeps the local position, so the anchor still applies on a revisit.
+    _ = try reopened.finishReading(item.id)
+    XCTAssertEqual(try reopened.readingAnchor(item.id), anchor)
+    // Any other change of position (listening, for example) leaves the anchor behind.
+    try reopened.recordReadingPosition(item.id, 0.6)
+    XCTAssertNil(try reopened.readingAnchor(item.id))
+  }
 }

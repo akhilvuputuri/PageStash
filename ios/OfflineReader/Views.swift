@@ -1037,6 +1037,8 @@ struct ReaderScreen: View {
   @State private var collection = ""
   @State private var showCollection = false
   @State private var showContext = false
+  /// What the end-of-article card offers next (`ReaderTools.nextArticle`), updated with the library.
+  @State private var nextItem: ReadingItem?
   /// The result of saving a held link: successes fade, problems stay until tapped.
   @State private var linkNotice: LinkSaveResult?
   @State private var linkNoticeDismissal: Task<Void, Never>?
@@ -1092,6 +1094,18 @@ struct ReaderScreen: View {
       dismiss()
     }
   }
+  /// Opens the end-of-article card's next article in place of this one.
+  private func openNext() {
+    guard let nextItem else { return }
+    scrollState.flush?()
+    state.readerRoute = ReaderRoute(id: nextItem.id)
+  }
+  private func refreshNext(_ items: [ReadingItem]) {
+    let store = state.store
+    nextItem = ReaderTools.nextArticle(
+      after: itemID, in: items, downloaded: { (try? store?.readerURL($0.id)) != nil },
+      position: { (try? store?.readingPosition($0.id)) ?? $0.progress })
+  }
   /// The reader's bars: Close and options at the top, display, Listen, progress and Done Reading
   /// at the bottom. Kept out of `body` so it type-checks quickly.
   @ToolbarContentBuilder private func readerToolbar(_ item: ReadingItem, offline: OfflineState)
@@ -1113,6 +1127,13 @@ struct ReaderScreen: View {
             showContext = true
           } label: {
             Label("Reading Context", systemImage: "sparkles")
+          }
+        }
+        if isReadable(item) {
+          Button {
+            scrollState.find?()
+          } label: {
+            Label("Find in Article", systemImage: "magnifyingglass")
           }
         }
         ReaderTranslateMenuItem(translator: translator)
@@ -1196,6 +1217,13 @@ struct ReaderScreen: View {
       }
     }
   }
+  /// The article's text anchor (ArticleWebView+Anchor.swift); plain calls keep `body` quick to type-check.
+  private func savedAnchor(_ id: String) -> ReadingAnchor? {
+    (try? state.store?.readingAnchor(id)) ?? nil
+  }
+  private func anchorRecorder(_ id: String) -> (ReadingAnchor) -> Void {
+    { [store = state.store] anchor in try? store?.recordReadingAnchor(id, anchor) }
+  }
   private func dismissLinkNotice() {
     linkNoticeDismissal?.cancel()
     withAnimation(reduceMotion ? nil : .default) { linkNotice = nil }
@@ -1218,7 +1246,8 @@ struct ReaderScreen: View {
                     : offline.rawValue,
                 error: item.error, finishLabel: canFinish(item) ? "Done Reading" : nil,
                 sources: item.sources.compactMap(URL.init(string:)),
-                contextLabel: state.showsReadingContext(item) ? "Reading Context" : nil),
+                contextLabel: state.showsReadingContext(item) ? "Reading Context" : nil,
+                next: nextItem?.title),
               scrollState: scrollState,
               progress: (try? state.store?.readingPosition(item.id)) ?? item.progress,
               fontSize: fontSize,
@@ -1226,11 +1255,15 @@ struct ReaderScreen: View {
               paging: paging,
               onFinish: { finish(item) },
               onContext: { showContext = true },
+              onNext: openNext,
               onSaveLink: { saveLink($0) },
-              readingProgress: readingProgress
+              readingProgress: readingProgress,
+              anchor: savedAnchor(item.id),
+              onAnchor: anchorRecorder(item.id)
             ) { progress in
               if !finished { try? state.store?.recordReadingPosition(item.id, progress) }
             }
+            .readerTypography()
             .ignoresSafeArea(edges: .vertical)
             .readerTranslation(
               translator, itemID: item.id, url: path, store: state.store, scrollState: scrollState,
@@ -1344,7 +1377,10 @@ struct ReaderScreen: View {
         finished = false
         readingProgress.update((try? state.store?.readingPosition(itemID)) ?? item?.progress ?? 0)
         SystemIntegration.didOpen(itemID)
-      }.onDisappear {
+        ScreenAwake.shared.readerOpened()
+      }.onReceive(state.$items, perform: refreshNext)
+      .onDisappear {
+        ScreenAwake.shared.readerClosed()
         if !finished { scrollState.flush?() }
         finished = true
         state.reload()
@@ -1447,9 +1483,11 @@ struct ReaderDisplaySheet: View {
             Text("Light").tag("light")
             Text("Sepia").tag("sepia")
             Text("Dark").tag("dark")
+            Text("Black").tag("black")
             Text("System").tag("system")
           }.pickerStyle(.segmented)
         }.readerRowBackground()
+        ReaderTypographySection()
         Section {
           Toggle("Page by Page", isOn: $paging)
         } footer: {
@@ -1524,10 +1562,11 @@ struct SettingsView: View {
             Text("Light").tag("light")
             Text("Sepia").tag("sepia")
             Text("Dark").tag("dark")
+            Text("Black").tag("black")
             Text("System").tag("system")
           }
           Text(
-            "Applies throughout PageStash. Sepia uses warm off-white pages with softer brown text; System follows your iPhone's Light or Dark setting. While reading, Aa also changes the theme and text size."
+            "Applies throughout PageStash. Sepia uses warm off-white pages with softer brown text; Black is Dark with true black pages; System follows your iPhone's Light or Dark setting. While reading, Aa also changes the theme and text size."
           )
           .font(.footnote).foregroundStyle(tokens.secondaryInk.color)
         }.readerRowBackground()
@@ -1559,6 +1598,7 @@ struct SettingsView: View {
           // A larger limit may let waiting articles download now.
           Task { try? await state.sync(forceManifest: true) }
         }
+        ReadingScreenSettings()
         ReadingContextSettings()
         Section("Background Refresh") {
           Text(

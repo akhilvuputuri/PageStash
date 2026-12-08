@@ -50,7 +50,9 @@ import SwiftUI
   }
 
   @Published private(set) var article: Article?
-  @Published private(set) var status = Status.idle
+  @Published private(set) var status = Status.idle {
+    didSet { ScreenAwake.shared.listening = status == .playing }
+  }
   /// The sentence being spoken.
   @Published private(set) var index = 0
   @Published private(set) var cue: Cue?
@@ -861,7 +863,7 @@ struct ListenToArticleIntent: AudioPlaybackIntent {
   /// It reads library content aloud: not from a locked iPhone.
   static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
   static let description = IntentDescription(
-    "Reads a downloaded article aloud with this iPhone's voices, from where you left off. Leave the article empty to continue what you were listening to, or the article you were reading."
+    "Reads a downloaded article aloud with the voices on this device, from where you left off. Leave the article empty to continue what you were listening to, or the article you were reading."
   )
   @Parameter(
     title: "Article", description: "Leave empty to continue listening, or the article you were reading."
