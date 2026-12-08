@@ -190,6 +190,7 @@ struct ReadingContextSheet: View {
   private func step(_ progress: LocalReadingContext.Progress?) -> String {
     switch progress?.step {
     case .reading(let part, let total)?: return "Reading part \(part) of \(total)…"
+    case .combining(let group, let total)?: return "Combining notes, \(group) of \(total)…"
     case .privateCloud?: return "Reading the whole article with Apple's Private Cloud Compute…"
     case .relating?:
       return state.finishedCount(excluding: item.id) == 0
@@ -351,7 +352,10 @@ struct ReadingContextSheet: View {
         : "Compared with \(count) finished article\(count == 1 ? "" : "s")"
           + (generatedDate(context).map { ", \($0)." } ?? "."))
     if context.excerpted == true {
-      parts.append("The article is long, so parts of it were summarized.")
+      // Update, 8 December 2026: every part of a long article is read now, so this marks only
+      // notes that left some out (a part Apple Intelligence declined, or an older note that read
+      // a sample).
+      parts.append("Parts of this long article weren't read, so the note covers only the rest.")
     }
     if context.stale { parts.append("You've finished more since. Regenerate to include them.") }
     return parts.joined(separator: " ")

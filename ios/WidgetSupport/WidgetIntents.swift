@@ -22,12 +22,20 @@ import ReaderCore
 // Done Reading, Save Link) already offer the same actions there.
 
 /// Moves the Continue Reading widget to the next Up Next article. Only the widget changes.
+/// Update, 8 December 2026: within the widget's own filter or collection (`list`, a
+/// `WidgetFilter.key`; absent means All).
 struct ShowNextArticleIntent: AppIntent {
   static let title: LocalizedStringResource = "Show Next Article"
   static let isDiscoverable = false
+  @Parameter(title: "List") var list: String?
+  init() {}
+  init(filter: WidgetFilter) { list = filter == .all ? nil : filter.key }
   func perform() async throws -> some IntentResult {
-    ContinueReading.cursor = ReadingWidget.advance(
-      ContinueReading.load(), cursor: ContinueReading.cursor)
+    let filter = list.flatMap(WidgetFilter.init(key:)) ?? .all
+    ContinueReading.setCursor(
+      ReadingWidget.advance(
+        ContinueReading.load(), cursor: ContinueReading.cursor(for: filter), filter: filter),
+      for: filter)
     // WidgetKit reloads the widget's timeline when a button's intent returns.
     return .result()
   }

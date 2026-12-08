@@ -109,8 +109,17 @@ final class PrivateCloudTests: XCTestCase {
     let parts = onDevice.calls.filter { $0.instructions.contains("one part") }
     let reduce = onDevice.calls.last!
     XCTAssertGreaterThan(parts.count, 1)
-    XCTAssertTrue(reduce.prompt.contains("(\(parts.count))"), "The last part's note isn't cut off")
-    XCTAssertEqual(onDevice.calls.count, parts.count + 1, "No overflow retry was needed")
+    // Update, 8 December 2026: notes too long for the final call together are combined first
+    // (`LongArticleNotes`) rather than each cut to an equal share.
+    let combines = onDevice.calls.filter { $0.instructions.contains("combine") }
+    XCTAssertGreaterThan(combines.count, 0)
+    XCTAssertTrue(reduce.prompt.contains("\(parts.count)) "), "The last part's note is included")
+    XCTAssertEqual(
+      onDevice.calls.count, parts.count + combines.count + 1, "No overflow retry was needed")
+    for call in onDevice.calls {
+      XCTAssertLessThanOrEqual(
+        TokenEstimate.tokens(call.instructions + call.prompt) + call.max, 4096)
+    }
   }
 
   func testCancellationIsNotAFallback() async {

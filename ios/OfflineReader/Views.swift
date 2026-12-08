@@ -1587,6 +1587,7 @@ struct SettingsView: View {
           // A larger limit may let waiting articles download now.
           Task { try? await state.sync(forceManifest: true) }
         }
+        ReadyNotificationSettings()
         ReadingScreenSettings()
         AISettingsGroup()
         Section("Background Refresh") {

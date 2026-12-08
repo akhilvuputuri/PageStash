@@ -10,12 +10,16 @@ struct ReadingEntry: TimelineEntry {
   let date: Date
   let snapshot: ReadingWidget.Snapshot?
   let cursor: ReadingWidget.Cursor?
+  /// The widget's choice (8 December 2026; WidgetConfiguration.swift).
+  var filter: WidgetFilter = .all
   func display(listLength: Int = 4) -> ReadingWidget.Display {
-    ReadingWidget.display(snapshot, cursor: cursor, listLength: listLength)
+    ReadingWidget.display(snapshot, cursor: cursor, listLength: listLength, filter: filter)
   }
+  /// The snapshot narrowed to the widget's choice.
+  var shown: ReadingWidget.Snapshot? { snapshot?.selecting(filter) }
 }
 
-struct ReadingProvider: TimelineProvider {
+struct ReadingProvider: AppIntentTimelineProvider {
   func placeholder(in context: Context) -> ReadingEntry {
     func sample(_ id: String, _ title: String, _ source: String, _ progress: Double, _ minutes: Int)
       -> ReadingWidget.Article
@@ -33,17 +37,28 @@ struct ReadingProvider: TimelineProvider {
         ], updated: Date()),
       cursor: nil)
   }
-  func getSnapshot(in context: Context, completion: @escaping (ReadingEntry) -> Void) {
-    completion(context.isPreview ? placeholder(in: context) : current())
+  func snapshot(for configuration: ReadingWidgetConfiguration, in context: Context) async
+    -> ReadingEntry
+  {
+    context.isPreview ? placeholder(in: context) : current(configuration.filter)
   }
   // Nothing in a snapshot changes with time, so there is no schedule: the app and the buttons
   // reload it.
-  func getTimeline(in context: Context, completion: @escaping (Timeline<ReadingEntry>) -> Void) {
-    completion(Timeline(entries: [current()], policy: .never))
+  func timeline(for configuration: ReadingWidgetConfiguration, in context: Context) async
+    -> Timeline<ReadingEntry>
+  {
+    Timeline(entries: [current(configuration.filter)], policy: .never)
   }
-  private func current() -> ReadingEntry {
-    ReadingEntry(date: Date(), snapshot: ContinueReading.load(), cursor: ContinueReading.cursor)
+  private func current(_ filter: WidgetFilter) -> ReadingEntry {
+    ReadingEntry(
+      date: Date(), snapshot: ContinueReading.load(), cursor: ContinueReading.cursor(for: filter),
+      filter: filter)
   }
+}
+
+/// "Up Next", or "Up Next · Favourites" on a widget set to a filter or collection.
+private func heading(_ base: String, _ display: ReadingWidget.Display) -> String {
+  display.filter.map { "\(base) · \($0.title)" } ?? base
 }
 
 /// "Source · 5 min left", as the Library row writes it.
@@ -114,8 +129,8 @@ private struct ArticleCard: View {
   private var inProgress: Bool { display.state == .continueReading }
   var body: some View {
     VStack(alignment: .leading, spacing: small ? 4 : 6) {
-      Text(inProgress ? "Continue Reading" : "Up Next")
-        .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+      Text(heading(inProgress ? "Continue Reading" : "Up Next", display))
+        .font(.caption.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1)
       // Titles can be private; the system redacts them on a locked device when configured.
       // Small widgets also show in StandBy and CarPlay, so their text stays headline-sized.
       Text(article.title)
@@ -138,7 +153,7 @@ private struct ArticleCard: View {
         }
         .accessibilityLabel(finish.accessibilityLabel)
         if display.canAdvance {
-          Button(intent: ShowNextArticleIntent()) {
+          Button(intent: ShowNextArticleIntent(filter: display.filter ?? .all)) {
             Label("Next", systemImage: "forward")
               .frame(maxWidth: .infinity, minHeight: 32)
           }
@@ -201,6 +216,7 @@ private struct MessageView: View {
     switch display.state {
     case .empty: return "Save something to read"
     case .signedOut: return "Sign in to PageStash"
+    case .noMatches: return display.inline
     default: return "Open PageStash"
     }
   }
@@ -208,6 +224,7 @@ private struct MessageView: View {
     switch display.state {
     case .empty: return "Articles you save appear here."
     case .signedOut: return "Your reading appears here once you sign in."
+    case .noMatches: return "Matching articles appear here. Edit the widget to show others."
     default: return "Your reading appears here."
     }
   }
@@ -222,7 +239,11 @@ private struct MessageView: View {
 
 struct ContinueReadingWidget: Widget {
   var body: some WidgetConfiguration {
-    StaticConfiguration(kind: ContinueReading.widgetKind, provider: ReadingProvider()) {
+    // Update, 8 December 2026: configurable, so each widget can show a filter or collection.
+    AppIntentConfiguration(
+      kind: ContinueReading.widgetKind, intent: ReadingWidgetConfiguration.self,
+      provider: ReadingProvider()
+    ) {
       ContinueReadingView(entry: $0)
     }
     .configurationDisplayName("Continue Reading")
@@ -247,14 +268,14 @@ struct UpNextView: View {
       } else {
         VStack(alignment: .leading, spacing: family == .systemLarge ? 10 : 6) {
           HStack {
-            Text("Up Next").font(.caption.weight(.semibold))
+            Text(heading("Up Next", display)).font(.caption.weight(.semibold)).lineLimit(1)
             Spacer()
-            Text("\(entry.snapshot?.toRead ?? display.list.count) to read").font(.caption)
+            Text("\(entry.shown?.toRead ?? display.list.count) to read").font(.caption)
           }
           .foregroundStyle(.secondary)
           ForEach(display.list, id: \.id) { article in
             Link(destination: ContinueReading.link(article.id)) {
-              row(article, inProgress: article.id == entry.snapshot?.article?.id)
+              row(article, inProgress: article.id == entry.shown?.article?.id)
             }
           }
           Spacer(minLength: 0)
@@ -281,7 +302,10 @@ struct UpNextView: View {
 
 struct UpNextWidget: Widget {
   var body: some WidgetConfiguration {
-    StaticConfiguration(kind: ContinueReading.upNextKind, provider: ReadingProvider()) {
+    AppIntentConfiguration(
+      kind: ContinueReading.upNextKind, intent: ReadingWidgetConfiguration.self,
+      provider: ReadingProvider()
+    ) {
       UpNextView(entry: $0)
     }
     .configurationDisplayName("Up Next")

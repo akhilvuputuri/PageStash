@@ -541,15 +541,157 @@ final class LocalModelTests: XCTestCase {
     }
   }
 
-  func testVeryLongArticleSamplesEvenlyAndSaysSo() async throws {
+  func testVeryLongArticleReadsEveryPartAndCombinesTheNotes() async throws {
+    // Update, 8 December 2026: every part is read (earlier builds read 8 and marked the note
+    // excerpted), and notes too long for the final call together are combined first.
+    let text = (1...6000).map { "Sentence \($0) about rocks." }.joined(separator: " ")
+    let longNote = (1...60).map { "fact\($0)" }.joined(separator: " ")
+    let model = FakeModel { instructions, _ in
+      if instructions.contains("one part") { return longNote }
+      if instructions.contains("combine") { return "Combined notes on these parts." }
+      return self.sectioned
+    }
+    let steps = Steps()
+    let context = try await LocalReadingContext.generate(
+      article: article(text), history: history, finishedTotal: 2, model: model,
+      progress: { steps.append($0) })
+    let plan = LocalReadingContext.Plan(contextTokens: 4096)
+    let total = ArticleText.chunks(text, maxTokens: plan.partTokens).count
+    let parts = model.calls.filter { $0.instructions.contains("one part") }
+    XCTAssertGreaterThan(total, 8)
+    XCTAssertEqual(parts.count, total, "Every part is read")
+    for number in 1...total {
+      XCTAssertEqual(parts.filter { $0.prompt.contains("PART \(number) OF \(total):") }.count, 1)
+    }
+    let combines = model.calls.filter { $0.instructions.contains("combine") }
+    XCTAssertGreaterThan(combines.count, 0)
+    XCTAssertTrue(combines[0].prompt.contains("NOTES ON PARTS 1 TO "))
+    XCTAssertEqual(model.calls.count, parts.count + combines.count + 1)
+    let material = model.calls.last!.prompt
+    XCTAssertTrue(material.contains("Notes on its parts"))
+    XCTAssertTrue(material.contains("Combined notes on these parts."))
+    XCTAssertTrue(material.contains("\(total)) "), "The last runs end at the last part")
+    XCTAssertEqual(context.excerpted, false, "Every part was read")
+    XCTAssertTrue(steps.values.contains { if case .combining = $0.step { return true } else { return false } })
+    XCTAssertEqual(steps.values.map(\.fraction), steps.values.map(\.fraction).sorted())
+    XCTAssertEqual(steps.values.last, .init(step: .relating, fraction: 1))
+    for call in model.calls {
+      XCTAssertLessThanOrEqual(
+        TokenEstimate.tokens(call.instructions + call.prompt) + call.max, 4096)
+    }
+  }
+
+  func testAnEmptyCombinedNoteIsMarkedNotFailedAndStepsCountRealCalls() async throws {
+    let text = (1...6000).map { "Sentence \($0) about rocks." }.joined(separator: " ")
+    // Long enough that the notes need more than one combining call in the first round.
+    let longNote = (1...100).map { "fact\($0)" }.joined(separator: " ")
+    var combineCalls = 0
+    let model = FakeModel { instructions, _ in
+      if instructions.contains("one part") { return longNote }
+      if instructions.contains("combine") {
+        combineCalls += 1
+        return combineCalls == 1 ? "  " : "Combined notes on these parts."
+      }
+      return self.sectioned
+    }
+    let steps = Steps()
+    let context = try await LocalReadingContext.generate(
+      article: article(text), history: history, finishedTotal: 2, model: model,
+      progress: { steps.append($0) })
+    XCTAssertEqual(context.summary, "About volcanoes.", "One empty group doesn't sink the note")
+    XCTAssertEqual(context.excerpted, true, "Its parts weren't read into the note")
+    let combining = steps.values.compactMap { progress -> (Int, Int)? in
+      if case .combining(let group, let total) = progress.step { return (group, total) }
+      return nil
+    }
+    XCTAssertEqual(combining.count, combineCalls, "One step per real combining call")
+    for (group, total) in combining { XCTAssertLessThanOrEqual(group, total) }
+  }
+
+  func testShortPartNotesThatFitSkipCombining() async throws {
     let text = (1...6000).map { "Sentence \($0) about rocks." }.joined(separator: " ")
     let model = FakeModel { instructions, _ in
       instructions.contains("one part") ? "Notes." : self.sectioned
     }
     let context = try await LocalReadingContext.generate(
       article: article(text), history: [], finishedTotal: 0, model: model)
-    XCTAssertEqual(model.calls.filter { $0.instructions.contains("one part") }.count, 8)
-    XCTAssertEqual(context.excerpted, true)
+    let plan = LocalReadingContext.Plan(contextTokens: 4096, relations: false)
+    XCTAssertEqual(
+      model.calls.filter { $0.instructions.contains("one part") }.count,
+      ArticleText.chunks(text, maxTokens: plan.partTokens).count)
+    XCTAssertFalse(model.calls.contains { $0.instructions.contains("combine") })
+    XCTAssertEqual(context.excerpted, false)
+  }
+
+  func testInterruptedLongArticleResumesFromItsCheckpoint() async throws {
+    final class Saved: @unchecked Sendable {
+      let lock = NSLock()
+      var notes: [String: String] = [:]
+      var checkpoint: PartNoteCheckpoint {
+        PartNoteCheckpoint(
+          load: { key in self.lock.withLock { self.notes[key] } },
+          save: { key, note in self.lock.withLock { self.notes[key] = note } })
+      }
+    }
+    let saved = Saved()
+    let text = (1...6000).map { "Sentence \($0) about rocks." }.joined(separator: " ")
+    var partCalls = 0
+    let limited = FakeModel { instructions, _ in
+      guard instructions.contains("one part") else { return self.sectioned }
+      partCalls += 1
+      // iOS rate limits background work part-way through.
+      if partCalls == 4 { throw LocalModelError.rateLimited }
+      return "Notes on part \(partCalls)."
+    }
+    do {
+      _ = try await LocalReadingContext.generate(
+        article: article(text), history: [], finishedTotal: 0, model: limited,
+        checkpoint: saved.checkpoint)
+      XCTFail("Expected rate limiting")
+    } catch { XCTAssertEqual(error as? LocalModelError, .rateLimited) }
+    XCTAssertEqual(saved.notes.count, 3, "The three finished part notes are kept")
+    let later = FakeModel { instructions, _ in
+      instructions.contains("one part") ? "Later notes." : self.sectioned
+    }
+    let context = try await LocalReadingContext.generate(
+      article: article(text), history: [], finishedTotal: 0, model: later,
+      checkpoint: saved.checkpoint)
+    let plan = LocalReadingContext.Plan(contextTokens: 4096, relations: false)
+    let total = ArticleText.chunks(text, maxTokens: plan.partTokens).count
+    let reread = later.calls.filter { $0.instructions.contains("one part") }
+    XCTAssertEqual(reread.count, total - 3, "Resumes at part 4")
+    XCTAssertTrue(reread.first?.prompt.contains("PART 4 OF \(total):") == true)
+    XCTAssertTrue(later.calls.last!.prompt.contains("(1) Notes on part 1."))
+    XCTAssertEqual(context.excerpted, false)
+  }
+
+  func testNoteGroupsAlwaysShrinkAndKeepOrder() {
+    let notes = (1...7).map {
+      LongArticleNotes.Note(first: $0, last: $0, text: String(repeating: "w ", count: 100))
+    }
+    // A budget too small for even two notes still pairs them, so every round shrinks.
+    let tight = LongArticleNotes.groups(notes, budgetTokens: 10)
+    XCTAssertEqual(tight.map(\.count), [2, 2, 2, 1])
+    XCTAssertEqual(tight.flatMap { $0 }, notes)
+    let roomy = LongArticleNotes.groups(notes, budgetTokens: 10_000)
+    XCTAssertEqual(roomy.map(\.count), [7])
+    XCTAssertEqual(LongArticleNotes.Note(first: 1, last: 9, text: "x").line, "(1–9) x")
+    XCTAssertEqual(LongArticleNotes.Note(first: 3, last: 3, text: "x").line, "(3) x")
+    XCTAssertEqual(
+      LongArticleNotes.estimatedCombines(
+        count: 3, noteTokens: 10, materialTokens: 1000, budgetTokens: 500), 0)
+    XCTAssertGreaterThan(
+      LongArticleNotes.estimatedCombines(
+        count: 40, noteTokens: 230, materialTokens: 1259, budgetTokens: 3300), 0)
+  }
+
+  func testCheckpointKeysAreStableAndSpecific() {
+    let key = PartNoteCheckpoint.key(model: "m", instructions: "i", prompt: "p")
+    XCTAssertEqual(key, PartNoteCheckpoint.key(model: "m", instructions: "i", prompt: "p"))
+    XCTAssertNotEqual(key, PartNoteCheckpoint.key(model: "m2", instructions: "i", prompt: "p"))
+    XCTAssertNotEqual(key, PartNoteCheckpoint.key(model: "m", instructions: "ip", prompt: ""))
+    // FNV-1a is fixed, so keys written by one launch are found by the next.
+    XCTAssertEqual(PartNoteCheckpoint.key(model: "", instructions: "", prompt: ""), "d94d12186c0f2fb7")
   }
 
   func testOverflowRetriesSmaller() async throws {
