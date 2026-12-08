@@ -232,6 +232,13 @@ Update after review, 3 December 2026 (same branch):
 - **Page reloads.** `ArticleScrollState.onPageLoad` (called from the web view's `didFinish`) resets the translator to the original and forgets the page script state; translations stay in memory for the same file.
 - **Reading Context.** The decision and the session host now hang off the sheet's `List` (`noteTranslation`, keyed on the summary) with state in `NoteTranslator`; `NoteTranslationSection` only presents. Before, the decision ran from a `.task` on an empty `Group`, which never fired, so the button never appeared. The parts and the offer are `ArticleTranslation.noteParts`/`noteOffer` (tested).
 
+## Reader tools (8 December 2026, branch `feat/reader-tools`, not released)
+
+- **Decisions** are in ReaderCore `ReaderTools`: link routing (http(s) with a host only), the local-image check (a file in the article's own folder), the screen-awake rule and the next article (`LibraryQueries.upNext` excluding the open one). App code is `ios/OfflineReader/ReaderTools.swift`.
+- **Page JavaScript stays off.** Find uses `WKWebView.isFindInteractionEnabled`. Image taps are hit-tested from Swift: the reader's tap recognizer evaluates `elementFromPoint` at the tap and, for an image outside a link, loads the file with `UIImage(contentsOfFile:)`. The end-of-article card is a second link in the reader's footer with the `offline-reader-action:next` action.
+- **Presentation.** The in-app browser (`SFSafariViewController`) and the image viewer are presented by the web view's coordinator with `.overFullScreen`, so the reader stays in the hierarchy and its close handling (position save, sync, screen awake) doesn't run.
+- **Screen awake.** `ScreenAwake` sets `isIdleTimerDisabled` from the open-reader count, `ListeningPlayer.status`, the app state (checked on `didEnterBackground` and `didBecomeActive`) and the `keepScreenAwake` setting.
+
 ## Boundaries and later work
 
 Apart from the server reading-context call above (and Apple's on-device model on the phone), the stack intentionally has no backend LLM, Redis, separate extraction service or full offline replication framework. Before public signup: introduce schema migration version enforcement, recovery-email flows, abuse quotas with concurrency-safe reservations, a storage/orphan audit, independently reviewed OAuth/security tests, provider logging review, and cross-device conflict policy. The personal beta uses one account and one phone.
