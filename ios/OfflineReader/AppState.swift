@@ -749,6 +749,7 @@ import SwiftUI
     }
     BackgroundDiagnostics.shared.record("registered", fields: ["registrationAccepted": registered])
     BackgroundNotes.registerCharging()
+    ReadyNotifications.register()
     BackgroundDiagnostics.snapshot()
     _ = AppState.shared
     return true

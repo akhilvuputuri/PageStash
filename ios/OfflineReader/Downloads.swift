@@ -259,8 +259,12 @@ final class Downloads: NSObject, URLSessionDownloadDelegate, @unchecked Sendable
     }
     // Consume Apple's temporary file synchronously, before this delegate callback returns.
     do {
-      try store.accept(
+      let completed = try store.accept(
         location, itemID: transfer.itemID, version: transfer.version, asset: transfer.asset)
+      // The article's last file: a "Ready to read" notification may say so (8 December 2026).
+      if completed, let item = try? store.item(transfer.itemID) {
+        ReadyNotifications.downloadCompleted(item)
+      }
       BackgroundDiagnostics.shared.record(
         "asset_verified",
         fields: [
@@ -288,7 +292,11 @@ final class Downloads: NSObject, URLSessionDownloadDelegate, @unchecked Sendable
     let finish = backgroundCompletion
     backgroundCompletion = nil
     lock.unlock()
-    DispatchQueue.main.async { finish?() }
+    // Post any "Ready to read" notification for this batch before iOS suspends the app again.
+    Task { @MainActor in
+      await ReadyNotifications.shared.flush()
+      finish?()
+    }
   }
 }
 extension URLSession {

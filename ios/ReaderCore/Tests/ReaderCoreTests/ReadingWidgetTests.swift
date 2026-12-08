@@ -179,3 +179,94 @@ final class ReadingWidgetTests: XCTestCase {
     XCTAssertFalse(a.sameContent(as: b))
   }
 }
+
+/// Widgets set to a filter or collection (8 December 2026).
+final class WidgetFilterTests: XCTestCase {
+  let date = Date(timeIntervalSince1970: 1_000)
+  func item(_ id: String, progress: Double = 0, collections: [String] = []) -> ReadingItem {
+    ReadingItem(
+      id: id, title: "Synthetic \(id)", status: "ready", capturedAt: "2026-11-01T00:00:00Z",
+      contentVersion: 1, progress: progress, collections: collections, archived: false,
+      trashedAt: nil, assets: [])
+  }
+
+  func snapshot() -> ReadingWidget.Snapshot {
+    let current = item("current", progress: 0.3, collections: ["Work"])
+    let upNext = [
+      item("fav", collections: ["Home"]), item("short"), item("work", collections: ["Work"]),
+      item("started", progress: 0.2),
+    ]
+    return ReadingWidget.snapshot(
+      current: current, upNext: upNext, source: { _ in "example.com" },
+      position: { $0.progress }, words: ["short": 690, "current": 9000, "work": 9000],
+      favourites: ["fav", "started"], collections: ["Home", "Work"], updated: date)
+  }
+
+  func testEachChoiceGetsItsOwnRankedList() {
+    let snapshot = snapshot()
+    XCTAssertEqual(snapshot.collections, ["Home", "Work"])
+    let favourites = snapshot.selecting(.quick(.favourites))
+    XCTAssertNil(favourites.article, "The article in progress isn't a favourite")
+    XCTAssertEqual(favourites.upNext.map(\.id), ["fav", "started"])
+    XCTAssertEqual(favourites.toRead, 2)
+    // Unread means not started (synced progress), as the Library chip has it.
+    XCTAssertEqual(snapshot.selecting(.quick(.unread)).upNext.map(\.id), ["fav", "short", "work"])
+    // Under 10 minutes needs a known length.
+    XCTAssertEqual(snapshot.selecting(.quick(.short)).upNext.map(\.id), ["short"])
+    let work = snapshot.selecting(.collection("Work"))
+    XCTAssertEqual(work.article?.id, "current", "The article in progress leads its collection")
+    XCTAssertEqual(work.upNext.map(\.id), ["work"])
+    XCTAssertEqual(work.toRead, 2)
+    XCTAssertEqual(snapshot.selecting(.all), snapshot)
+  }
+
+  func testDisplayUsesTheFilterAndSaysWhenNothingMatches() {
+    let snapshot = snapshot()
+    let work = ReadingWidget.display(snapshot, cursor: nil, filter: .collection("Work"))
+    XCTAssertEqual(work.state, .continueReading)
+    XCTAssertEqual(work.list.map(\.id), ["current", "work"])
+    XCTAssertEqual(work.filter, .collection("Work"))
+    XCTAssertEqual(work.inline, "2 to read · 28 min left")
+    let gone = ReadingWidget.display(snapshot, cursor: nil, filter: .collection("Removed"))
+    XCTAssertEqual(gone.state, .noMatches)
+    XCTAssertEqual(gone.inline, "Nothing to read in Removed")
+    XCTAssertNil(ReadingWidget.display(snapshot, cursor: nil).filter)
+    let signedOut = ReadingWidget.Snapshot(article: nil, signedIn: false, updated: date)
+    XCTAssertEqual(
+      ReadingWidget.display(signedOut, cursor: nil, filter: .quick(.unread)).state, .signedOut)
+  }
+
+  func testNextStepsThroughTheFilteredList() {
+    let snapshot = snapshot()
+    let cursor = ReadingWidget.advance(snapshot, cursor: nil, filter: .quick(.favourites))
+    XCTAssertEqual(cursor?.showing, "started")
+    let shown = ReadingWidget.display(snapshot, cursor: cursor, filter: .quick(.favourites))
+    XCTAssertEqual(shown.article?.id, "started")
+  }
+
+  func testKeysRoundTripAndChoicesListCollectionsLast() {
+    for filter in WidgetFilter.choices(collections: ["Home", "A: B"]) {
+      XCTAssertEqual(WidgetFilter(key: filter.key), filter)
+    }
+    XCTAssertNil(WidgetFilter(key: "collection:"))
+    XCTAssertNil(WidgetFilter(key: "bogus"))
+    XCTAssertEqual(
+      WidgetFilter.choices(collections: ["Home"]).map(\.title),
+      ["All Articles", "Favourites", "Unread", "Under 10 min", "Home"])
+    XCTAssertEqual(
+      ReadingWidget.collectionNames([
+        item("a", collections: ["b", "A"]), item("c", collections: ["b"]),
+      ]), ["A", "b"])
+  }
+
+  func testFilteredListsRoundTripAndOlderSnapshotsHaveNone() throws {
+    let snapshot = snapshot()
+    let decoded = try JSONDecoder().decode(
+      ReadingWidget.Snapshot.self, from: JSONEncoder().encode(snapshot))
+    XCTAssertEqual(decoded, snapshot)
+    let legacy = #"{"article":{"id":"x","title":"T","source":"s","progress":0.3},"updated":0}"#
+    let old = try JSONDecoder().decode(ReadingWidget.Snapshot.self, from: Data(legacy.utf8))
+    XCTAssertEqual(old.filtered, [:])
+    XCTAssertEqual(ReadingWidget.display(old, cursor: nil, filter: .quick(.favourites)).state, .noMatches)
+  }
+}

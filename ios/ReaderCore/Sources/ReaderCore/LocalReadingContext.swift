@@ -241,6 +241,9 @@ public enum LocalNote {
 public enum LocalReadingContext {
   public enum Step: Equatable, Sendable {
     case reading(part: Int, of: Int)
+    /// Combining part notes that don't fit the final call together (8 December 2026): `group`
+    /// of `of` in the current round (`LongArticleNotes`).
+    case combining(group: Int, of: Int)
     case relating
     /// One whole-article call on Apple's Private Cloud Compute.
     case privateCloud
@@ -258,7 +261,6 @@ public enum LocalReadingContext {
     public let partTokens: Int
     public let partAnswerTokens: Int
     public let directTokens: Int
-    public let maxParts: Int
     public let historyTokens: Int
     public let materialTokens: Int
     public let answerTokens: Int
@@ -295,11 +297,31 @@ public enum LocalReadingContext {
       topicTokens = min(120, Int(Double(reduce) * 0.05))
       materialTokens = reduce - historyTokens - topicTokens
       directTokens = materialTokens
-      // At most 8, and few enough that every part's note gets at least 60 tokens of the budget.
-      maxParts = max(1, min(8, materialTokens / 60))
+      // Update, 8 December 2026: no part limit. Every part is read; part notes that don't fit
+      // `materialTokens` together are combined first (`LongArticleNotes`).
     }
   }
   static let excerptCharacters = 220
+  /// A part (or combined) note is kept to this many characters, about 70 words.
+  static let noteCharacters = 700
+
+  /// One part or combining call: a plain request capped at a short note, reusing a note the
+  /// checkpoint already has for this exact request and saving a new one as soon as it arrives.
+  static func condense(
+    instructions: String, prompt: String, model: any LocalLanguageModel, plan: Plan,
+    checkpoint: PartNoteCheckpoint?
+  ) async throws -> String {
+    let key = PartNoteCheckpoint.key(model: model.label, instructions: instructions, prompt: prompt)
+    if let saved = checkpoint?.load(key) { return saved }
+    let answer = try await model.respond(
+      instructions: instructions, prompt: prompt,
+      maxResponseTokens: plan.partAnswerTokens + model.reservedTokens)
+    let note = LocalNote.clip(answer, noteCharacters)
+    // Saved before checking for cancellation: a finished note is worth keeping for the next run.
+    if !note.isEmpty { checkpoint?.save(key, note) }
+    try Task.checkCancellation()
+    return note
+  }
 
   /// What `write` produced and, when Private Cloud Compute was tried and the note was written on
   /// the device instead, why.
@@ -320,6 +342,7 @@ public enum LocalReadingContext {
     article: LocalArticle, history newestFirst: [HistoryEntry], finishedTotal: Int,
     topics: [String] = [], language: String? = nil, onDevice: any LocalLanguageModel,
     privateCloud: (any LocalLanguageModel)?, now: Date = Date(),
+    checkpoint: PartNoteCheckpoint? = nil,
     progress: @escaping @Sendable (Progress) -> Void = { _ in },
     partial: (@Sendable (ReadingContext) -> Void)? = nil
   ) async throws -> Outcome {
@@ -330,7 +353,8 @@ public enum LocalReadingContext {
       do {
         let context = try await generate(
           article: article, history: newestFirst, finishedTotal: finishedTotal, topics: topics,
-          language: language, model: cloud, now: now, progress: progress, partial: partial)
+          language: language, model: cloud, now: now, checkpoint: checkpoint, progress: progress,
+          partial: partial)
         return Outcome(context: context, cloudFallback: nil)
       } catch is CancellationError {
         throw CancellationError()
@@ -341,7 +365,8 @@ public enum LocalReadingContext {
     }
     var context = try await generate(
       article: article, history: newestFirst, finishedTotal: finishedTotal, topics: topics,
-      language: language, model: onDevice, now: now, progress: progress, partial: partial)
+      language: language, model: onDevice, now: now, checkpoint: checkpoint, progress: progress,
+      partial: partial)
     if let fallback {
       context = context.with(cloudFallback: ReadingContext.cloudFallbackCode(fallback))
     }
@@ -351,7 +376,7 @@ public enum LocalReadingContext {
   public static func generate(
     article: LocalArticle, history newestFirst: [HistoryEntry], finishedTotal: Int,
     topics: [String] = [], language: String? = nil, model: any LocalLanguageModel,
-    now: Date = Date(),
+    now: Date = Date(), checkpoint: PartNoteCheckpoint? = nil,
     progress: @escaping @Sendable (Progress) -> Void = { _ in },
     partial: (@Sendable (ReadingContext) -> Void)? = nil
   ) async throws -> ReadingContext {
@@ -367,7 +392,7 @@ public enum LocalReadingContext {
           plan: Plan(
             contextTokens: model.contextTokens, reservedTokens: model.reservedTokens,
             tokenRatio: ratio, scale: scale, relations: !newestFirst.isEmpty), now: now,
-          progress: progress, partial: partial)
+          checkpoint: checkpoint, progress: progress, partial: partial)
       } catch LocalModelError.contextTooLong {
         lastError = LocalModelError.contextTooLong
         continue
@@ -379,56 +404,98 @@ public enum LocalReadingContext {
   static func attempt(
     article: LocalArticle, text: String, history newestFirst: [HistoryEntry], finishedTotal: Int,
     topics: [String], language: String? = nil, model: any LocalLanguageModel, plan: Plan,
-    now: Date,
+    now: Date, checkpoint: PartNoteCheckpoint? = nil,
     progress: @escaping @Sendable (Progress) -> Void,
     partial: (@Sendable (ReadingContext) -> Void)?
   ) async throws -> ReadingContext {
     var material = text
     var isNotes = false
     var excerpted = false
-    var partCount = 0
+    var calls = 0
+    var expectedCalls = 0
     if TokenEstimate.tokens(text) > plan.directTokens {
-      let all = ArticleText.chunks(text, maxTokens: plan.partTokens)
+      // Update, 8 December 2026: every part is read, in order (earlier builds read at most 8
+      // evenly spaced parts and marked the note excerpted). Notes that don't fit the final call
+      // together are combined first, in rounds (`LongArticleNotes`).
+      let parts = ArticleText.chunks(text, maxTokens: plan.partTokens)
       try Task.checkCancellation()
-      let parts = ArticleText.evenlySpaced(all, limit: plan.maxParts)
-      // Each part's note gets an equal share of the combining budget, so all of them always fit
-      // (a CJK note costs about a token per character, three times an English one).
-      let noteTokens = max(20, plan.materialTokens / max(1, parts.count) - 6)
-      excerpted = parts.count < all.count
-      partCount = parts.count
-      var notes: [String] = []
+      // For progress: every part, the combining calls notes of the longest kept size would need,
+      // and the final call.
+      let longestNote = TokenEstimate.tokens(String(repeating: "x", count: noteCharacters))
+      expectedCalls =
+        parts.count + 1
+        + LongArticleNotes.estimatedCombines(
+          count: parts.count, noteTokens: longestNote, materialTokens: plan.materialTokens,
+          budgetTokens: plan.partTokens)
+      func fraction() -> Double { Double(min(calls, expectedCalls - 1)) / Double(expectedCalls) }
+      var notes: [LongArticleNotes.Note] = []
       var declined = 0
       for (index, part) in parts.enumerated() {
         try Task.checkCancellation()
         progress(
-          Progress(
-            step: .reading(part: index + 1, of: parts.count),
-            fraction: Double(index) / Double(parts.count + 1)))
+          Progress(step: .reading(part: index + 1, of: parts.count), fraction: fraction()))
         do {
-          let note = try await model.respond(
+          let note = try await condense(
             instructions: LocalPrompts.partInstructions,
             prompt: LocalPrompts.partPrompt(
               title: article.title, part: index + 1, of: parts.count, text: part),
-            maxResponseTokens: plan.partAnswerTokens + model.reservedTokens)
-          let clean = TokenEstimate.prefix(LocalNote.clip(note, 700), tokens: noteTokens)
-          if !clean.isEmpty { notes.append("(\(index + 1)) \(clean)") }
+            model: model, plan: plan, checkpoint: checkpoint)
+          if !note.isEmpty {
+            notes.append(.init(first: index + 1, last: index + 1, text: note))
+          }
         } catch LocalModelError.guardrail {
           // One sensitive passage shouldn't sink the whole note; the rest still describes it.
           declined += 1
         }
+        calls += 1
       }
       if notes.isEmpty {
         throw declined > 0 ? LocalModelError.guardrail : LocalModelError.emptyAnswer
       }
+      // Combine consecutive notes until they fit the final call together. Each round leaves
+      // fewer notes (`LongArticleNotes.groups`), so this ends.
+      while notes.count > 1,
+        TokenEstimate.tokens(LongArticleNotes.material(notes)) > plan.materialTokens
+      {
+        let groups = LongArticleNotes.groups(notes, budgetTokens: plan.partTokens)
+        var combined: [LongArticleNotes.Note] = []
+        for (index, group) in groups.enumerated() {
+          guard group.count > 1, let first = group.first, let last = group.last else {
+            combined += group
+            continue
+          }
+          try Task.checkCancellation()
+          progress(
+            Progress(step: .combining(group: index + 1, of: groups.count), fraction: fraction()))
+          do {
+            let note = try await condense(
+              instructions: LongArticleNotes.combineInstructions,
+              prompt: LongArticleNotes.combinePrompt(
+                title: article.title, first: first.first, last: last.last, of: parts.count,
+                notes: LongArticleNotes.material(group)),
+              model: model, plan: plan, checkpoint: checkpoint)
+            guard !note.isEmpty else { throw LocalModelError.emptyAnswer }
+            combined.append(.init(first: first.first, last: last.last, text: note))
+          } catch LocalModelError.guardrail {
+            declined += 1
+          }
+          calls += 1
+        }
+        guard !combined.isEmpty else { throw LocalModelError.guardrail }
+        notes = combined
+      }
+      // Only a note that read every part is unmarked.
       if declined > 0 { excerpted = true }
-      material = notes.joined(separator: "\n")
+      material = LongArticleNotes.material(notes)
       isNotes = true
     }
     try Task.checkCancellation()
     progress(
       Progress(
-        step: model.location == .privateCloud && partCount == 0 ? .privateCloud : .relating,
-        fraction: Double(partCount) / Double(partCount + 1)))
+        step: model.location == .privateCloud && calls == 0 ? .privateCloud : .relating,
+        fraction: calls == 0 ? 0 : Double(calls) / Double(max(expectedCalls, calls + 1))))
+    // The final call holds `materialTokens`; anything cut here wasn't read by it.
+    if TokenEstimate.tokens(material) > plan.materialTokens { excerpted = true }
     material = TokenEstimate.prefix(material, tokens: plan.materialTokens)
     let history = ReadingHistory.select(
       newestFirst, article: text, title: article.title, limit: plan.historyLimit,

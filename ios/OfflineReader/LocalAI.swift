@@ -408,6 +408,9 @@ import ReaderCore
           article: inputs.article, history: inputs.history, finishedTotal: inputs.finishedTotal,
           topics: inputs.topics, language: language, onDevice: model,
           privateCloud: quiet ? nil : cloud,
+          // Part notes of a long article are kept as they're written, so a run that iOS ends or
+          // rate limits resumes from the next part (8 December 2026).
+          checkpoint: store.partNoteCheckpoint(item),
           progress: { progress in
             Task { @MainActor in
               if self.job?.itemID == id { self.job?.progress = progress }

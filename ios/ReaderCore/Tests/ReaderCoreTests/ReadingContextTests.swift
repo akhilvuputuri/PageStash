@@ -182,3 +182,28 @@ final class ReadingContextTests: XCTestCase {
     XCTAssertTrue(try LocalStore(root: root).readingContextEnabled)
   }
 }
+
+final class PartNoteCheckpointStoreTests: XCTestCase {
+  func testPartNotesLastUntilTheNoteIsSavedAndOnlyForTheSameContent() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    var store: LocalStore? = try LocalStore(root: root)
+    let item = ReadingItem(id: UUID().uuidString, title: "Long", contentVersion: 1, assets: [])
+    try store!.apply(LibraryPage(items: [item], cursor: 1))
+    store!.partNoteCheckpoint(item).save("k1", "Part one.")
+    store = nil
+    // Survives a relaunch, as a background run ended by iOS needs.
+    let reopened = try LocalStore(root: root)
+    XCTAssertEqual(reopened.partNoteCheckpoint(item).load("k1"), "Part one.")
+    let updated = ReadingItem(id: item.id, title: "Long", contentVersion: 2, revision: 2, assets: [])
+    XCTAssertNil(reopened.partNoteCheckpoint(updated).load("k1"), "Another version reads again")
+    try reopened.saveReadingContext(
+      ReadingContext(
+        itemId: item.id, contentVersion: 1, generatedAt: "", model: "m", historyCount: 0,
+        summary: "S"))
+    XCTAssertNil(reopened.partNoteCheckpoint(item).load("k1"), "Gone once the note is saved")
+    reopened.partNoteCheckpoint(item).save("k2", "Part two.")
+    try reopened.edit(item.id, ItemPatch(deleted: true))
+    XCTAssertNil(reopened.partNoteCheckpoint(item).load("k2"), "Gone with the article")
+  }
+}

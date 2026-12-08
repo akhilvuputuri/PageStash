@@ -46,10 +46,7 @@ import WidgetKit
     ArticleDonation.opened(id)
     // Opening an article in the app brings the widget back to what is being read, even when it is
     // the same article the widget's Next moved away from.
-    if ContinueReading.cursor != nil {
-      ContinueReading.cursor = nil
-      reloadWidgets()
-    }
+    if ContinueReading.clearCursors() { reloadWidgets() }
   }
 
   /// Unfinished Library articles ranked for reading next (`LibraryQueries.upNext`), including the
@@ -196,7 +193,7 @@ import WidgetKit
     }
     CSSearchableIndex.default().deleteSearchableItems(withDomainIdentifiers: [spotlightDomain])
     ContinueReading.save(.init(article: nil, signedIn: false, updated: Date()))
-    ContinueReading.cursor = nil
+    ContinueReading.clearCursors()
     reloadWidgets()
     UIApplication.shared.shortcutItems = []
     UserDefaults.standard.removeObject(forKey: lastOpenedKey)
@@ -219,9 +216,12 @@ import WidgetKit
     _ items: [ReadingItem], next: ReadingItem?, store: LocalStore?, words: [String: Int],
     position: (ReadingItem) -> Double
   ) {
+    // Update, 8 December 2026: with each widget filter's articles (favourites are this
+    // device's stars) and the collection names the widget editor offers.
     let snapshot = ReadingWidget.snapshot(
       current: next, upNext: upNext(items, excluding: next?.id, store: store),
-      source: ArticleRow.source, position: position, words: words)
+      source: ArticleRow.source, position: position, words: words,
+      favourites: store?.favourites() ?? [], collections: ReadingWidget.collectionNames(items))
     if !snapshot.sameContent(as: ContinueReading.load()) {
       ContinueReading.save(snapshot)
       reloadWidgets()

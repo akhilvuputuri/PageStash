@@ -8,6 +8,9 @@ enum ContinueReading {
   static let key = "continueReading"
   /// The Next button's position, written by the widget's Next intent.
   static let cursorKey = "continueReadingCursor"
+  /// Next positions of widgets set to a filter or collection, by `WidgetFilter.key`
+  /// (8 December 2026); All keeps `cursorKey`.
+  static let filteredCursorsKey = "continueReadingCursors"
   static let widgetKind = "ContinueReading"
   static let upNextKind = "UpNext"
   /// Every widget kind that shows the snapshot, for reloads.
@@ -53,6 +56,42 @@ enum ContinueReading {
         shared?.set(data, forKey: cursorKey)
       } else {
         shared?.removeObject(forKey: cursorKey)
+      }
+    }
+  }
+  /// The Next position of widgets showing `filter`.
+  static func cursor(for filter: WidgetFilter) -> ReadingWidget.Cursor? {
+    guard filter != .all else { return cursor }
+    return filteredCursors[filter.key]
+  }
+  static func setCursor(_ value: ReadingWidget.Cursor?, for filter: WidgetFilter) {
+    guard filter != .all else {
+      cursor = value
+      return
+    }
+    var all = filteredCursors
+    all[filter.key] = value
+    filteredCursors = all
+  }
+  /// Opening an article brings every widget back to what is being read. Returns whether any
+  /// widget had moved.
+  @discardableResult static func clearCursors() -> Bool {
+    let moved = cursor != nil || !filteredCursors.isEmpty
+    cursor = nil
+    shared?.removeObject(forKey: filteredCursorsKey)
+    return moved
+  }
+  private static var filteredCursors: [String: ReadingWidget.Cursor] {
+    get {
+      shared?.data(forKey: filteredCursorsKey).flatMap {
+        try? JSONDecoder().decode([String: ReadingWidget.Cursor].self, from: $0)
+      } ?? [:]
+    }
+    set {
+      if !newValue.isEmpty, let data = try? JSONEncoder().encode(newValue) {
+        shared?.set(data, forKey: filteredCursorsKey)
+      } else {
+        shared?.removeObject(forKey: filteredCursorsKey)
       }
     }
   }

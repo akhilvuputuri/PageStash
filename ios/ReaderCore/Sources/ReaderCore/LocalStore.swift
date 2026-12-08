@@ -37,6 +37,12 @@ public final class LocalStore: @unchecked Sendable {
     try execute("CREATE TABLE IF NOT EXISTS highlights(id TEXT PRIMARY KEY,item TEXT NOT NULL,json TEXT NOT NULL)")
     try execute("CREATE INDEX IF NOT EXISTS highlights_item ON highlights(item)")
     try execute("CREATE TABLE IF NOT EXISTS article_notes(item TEXT PRIMARY KEY,note TEXT NOT NULL)")
+    // Part notes of a long article whose reading-context note isn't finished yet (8 December
+    // 2026; `PartNoteCheckpoint`), so an interrupted run resumes. Dropped when the note is saved,
+    // with the download, on a new content version and with the article.
+    try execute(
+      "CREATE TABLE IF NOT EXISTS part_notes(item TEXT,version INTEGER,key TEXT,note TEXT NOT NULL,PRIMARY KEY(item,key))"
+    )
   }
   deinit { sqlite3_close(db) }
   private func synchronized<T>(_ action: () throws -> T) rethrows -> T {
@@ -144,6 +150,7 @@ public final class LocalStore: @unchecked Sendable {
         try? execute("DELETE FROM lengths WHERE id=?", [item.id])
         try? execute("DELETE FROM contexts WHERE item=?", [item.id])
         try? execute("DELETE FROM translations WHERE item=?", [item.id])
+        try? execute("DELETE FROM part_notes WHERE item=?", [item.id])
         try? deleteNotes(item.id)
         try? unpin(item.id)
         try? execute("DELETE FROM meta WHERE key=?", ["favourite:\(item.id)"])
@@ -182,6 +189,7 @@ public final class LocalStore: @unchecked Sendable {
         try execute("DELETE FROM lengths WHERE id=?", [id])
         try execute("DELETE FROM contexts WHERE item=?", [id])
         try execute("DELETE FROM translations WHERE item=?", [id])
+        try execute("DELETE FROM part_notes WHERE item=?", [id])
         // A permanently deleted article's local star goes with it (8 December 2026).
         try execute("DELETE FROM meta WHERE key=?", ["favourite:\(id)"])
         try deleteNotes(id)
@@ -276,7 +284,34 @@ public final class LocalStore: @unchecked Sendable {
       try execute(
         "INSERT INTO contexts(item,json) VALUES(?,?) ON CONFLICT(item) DO UPDATE SET json=excluded.json",
         [context.itemId, String(decoding: try encoder.encode(context), as: UTF8.self)])
+      // The note is whole: its part notes have done their job.
+      try execute("DELETE FROM part_notes WHERE item=?", [context.itemId])
     }
+  }
+  /// Part notes for this article's current content (`PartNoteCheckpoint`).
+  public func partNoteCheckpoint(_ item: ReadingItem) -> PartNoteCheckpoint {
+    let id = item.id
+    let version = String(item.contentVersion)
+    return PartNoteCheckpoint(
+      load: { [weak self] key in
+        guard let self else { return nil }
+        return try? self.synchronized {
+          try self.rows(
+            "SELECT note FROM part_notes WHERE item=? AND version=? AND key=?", [id, version, key]
+          ).first?.first
+        }
+      },
+      save: { [weak self] key, note in
+        guard let self else { return }
+        try? self.synchronized {
+          guard let current = try self.item(id), !current.deleted,
+            String(current.contentVersion) == version
+          else { return }
+          try self.execute(
+            "INSERT OR REPLACE INTO part_notes(item,version,key,note) VALUES(?,?,?,?)",
+            [id, version, key, note])
+        }
+      })
   }
   /// Whether the server offers reading context to this account, remembered for offline use.
   public var readingContextEnabled: Bool {
@@ -441,7 +476,11 @@ public final class LocalStore: @unchecked Sendable {
         ).isEmpty) == false
     }
   }
-  public func accept(_ temporary: URL, itemID: String, version: Int, asset: Asset) throws {
+  /// Verifies and installs one downloaded file. Returns true when this file completed the
+  /// article's download (every file of its current version installed; 8 December 2026, for
+  /// "Ready to read" notifications).
+  @discardableResult
+  public func accept(_ temporary: URL, itemID: String, version: Int, asset: Asset) throws -> Bool {
     try synchronized {
       guard asset.safeFilename, let item = try item(itemID), !item.deleted, !isPaused(itemID),
         item.contentVersion == version,
@@ -450,6 +489,7 @@ public final class LocalStore: @unchecked Sendable {
             && $0.size == asset.size
         })
       else { throw ReaderError.invalidAsset }
+      let wasComplete = item.assets.allSatisfy { hasAsset(item, $0) }
       let values = try temporary.resourceValues(forKeys: [.fileSizeKey])
       guard values.fileSize == asset.size else { throw ReaderError.integrity }
       let bytes = try Data(contentsOf: temporary)
@@ -471,8 +511,10 @@ public final class LocalStore: @unchecked Sendable {
           "INSERT OR REPLACE INTO lengths(id,words) VALUES(?,?)",
           [itemID, String(Self.wordCount(body))])
         try execute("DELETE FROM translations WHERE item=? AND version<>?", [itemID, String(version)])
+        try execute("DELETE FROM part_notes WHERE item=? AND version<>?", [itemID, String(version)])
       }
-      if item.assets.allSatisfy({ hasAsset(item, $0) }) {
+      let complete = item.assets.allSatisfy { hasAsset(item, $0) }
+      if complete {
         // Keep the previous version through partial replacement, then reclaim its storage.
         let parent = root.appendingPathComponent(itemID)
         for older
@@ -483,6 +525,7 @@ public final class LocalStore: @unchecked Sendable {
         }
         try execute("DELETE FROM verified WHERE item=? AND version<>?", [itemID, String(version)])
       }
+      return complete && !wasComplete
     }
   }
   private func bodyForSearch(_ id: String) throws -> String {
@@ -704,6 +747,7 @@ public final class LocalStore: @unchecked Sendable {
     try execute("DELETE FROM search WHERE id=?", [id])
     try execute("DELETE FROM lengths WHERE id=?", [id])
     try execute("DELETE FROM translations WHERE item=?", [id])
+    try execute("DELETE FROM part_notes WHERE item=?", [id])
     if let item = try item(id) {
       try execute("INSERT INTO search(id,title,body) VALUES(?,?,'')", [id, item.title])
     }
