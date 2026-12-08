@@ -73,6 +73,8 @@ It prompts for your app password without echoing or storing it, saves a demonstr
 
 Appearance is configurable in Settings → Appearance: Light (the default), Sepia, Dark, or System. Light uses white pages; Sepia uses warm off-white pages with brown text. Both apply to existing cached articles and briefs. Sepia ships in the installed 0.2.0 personal release.
 
+Update, 8 December 2026 (branch `feat/reader-typography`, not released): a Black theme (true black pages) joins the list, and the reader's Text and Theme sheet adds font, line spacing, width and justification. Changing them, or the text size, keeps the paragraph you were reading at the top of the screen.
+
 ## Import failures
 
 Only prepared readable articles enter Library. Pending and failed submissions appear under Imports with their status and a Retry action when an original article URL is available. Missing optional images keep readable text, with warnings and placeholders. Existing records are retained; this does not retrospectively audit or delete older captures.

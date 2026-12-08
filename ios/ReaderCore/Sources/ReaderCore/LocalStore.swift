@@ -325,6 +325,22 @@ public final class LocalStore: @unchecked Sendable {
         ["position:\(id)", String(value)])
     }
   }
+  /// The device-local text anchor, only while it belongs to the current reading position.
+  public func readingAnchor(_ id: String) throws -> ReadingAnchor? {
+    try synchronized {
+      guard let saved = try rows("SELECT value FROM meta WHERE key=?", ["anchor:\(id)"]).first?
+        .first, let anchor = ReadingAnchor(stored: saved)
+      else { return nil }
+      return anchor.matches(progress: try readingPosition(id)) ? anchor : nil
+    }
+  }
+  public func recordReadingAnchor(_ id: String, _ anchor: ReadingAnchor) throws {
+    try synchronized {
+      try execute(
+        "INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        ["anchor:\(id)", anchor.stored])
+    }
+  }
   @discardableResult public func finishReading(_ id: String) throws -> ReadingUndo? {
     try synchronized {
       guard let current = try item(id), !current.deleted else { throw ReaderError.missingItem }

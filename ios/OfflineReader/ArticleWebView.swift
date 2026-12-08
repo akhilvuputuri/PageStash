@@ -86,6 +86,8 @@ struct ArticleWebView: UIViewRepresentable {
   @Environment(\.accessibilityReduceMotion) var reduceMotion
   @Environment(\.legibilityWeight) private var legibilityWeight
   @AppStorage("appearance") private var selectedAppearance = ThemeTokens.defaultAppearance
+  /// From `.readerTypography()` (ReaderTypographyViews.swift).
+  @Environment(\.readerTypography) var typography
   let url: URL
   let header: ArticleHeader
   let scrollState: ArticleScrollState
@@ -103,6 +105,10 @@ struct ArticleWebView: UIViewRepresentable {
   var onSaveLink: ((URL) -> Void)? = nil
   /// Receives the live scroll position for the reader's progress display.
   var readingProgress: ReadingProgress? = nil
+  /// The saved text anchor, used ahead of `progress` when opening the article.
+  var anchor: ReadingAnchor? = nil
+  /// Receives the text anchor each time the position is saved.
+  var onAnchor: ((ReadingAnchor) -> Void)? = nil
   let onProgress: (Double) -> Void
   private var tokens: ThemeTokens { ThemeTokens.resolve(selectedAppearance, colorScheme) }
   var appearance: String { tokens.name }
@@ -125,15 +131,16 @@ struct ArticleWebView: UIViewRepresentable {
     let topPadding: Double
     let bottomPadding: Double
     let header: ArticleHeader
+    let typography: ReaderTypography
   }
   var presentation: Presentation {
     Presentation(
       fontSize: scaledFontSize, appearance: appearance, increasedContrast: contrast == .increased,
       compactHeadings: dynamicTypeSize.isAccessibilitySize, boldText: legibilityWeight == .bold,
       topPadding: (18 + chromeInsets.top).rounded(), bottomPadding: (18 + chromeInsets.bottom).rounded(),
-      header: header)
+      header: header, typography: typography)
   }
-  private var styleScript: String {
+  private func styleScript(anchor: AnchorRequest) -> String {
     let high = contrast == .increased
     let ink = tokens.ink.hex(high)
     let secondary = tokens.secondaryInk.hex(high)
@@ -148,6 +155,8 @@ struct ArticleWebView: UIViewRepresentable {
       const body = document.body;
       if (!body) return 0;
       const root = document.documentElement;
+      \(Self.anchorFunctions)
+      const anchor = \(anchor.javaScript); window[Symbol.for('OfflineReader.pendingAnchor')] = anchor;
       [['--reader-page','\(tokens.page)'],['--reader-ink','\(ink)'],['--reader-secondary','\(secondary)'],['--reader-link','\(link)'],['--reader-accent','\(accent)'],['--reader-separator','\(tokens.separator)']].forEach(([name,value]) => root.style.setProperty(name,value));
       const headerKey = Symbol.for('OfflineReader.articleHeader');
       let header = window[headerKey];
@@ -157,7 +166,7 @@ struct ArticleWebView: UIViewRepresentable {
         header = document.createElement('header'); header.id='reader-header'; body.prepend(header); window[headerKey]=header;
       }
       header.replaceChildren();
-      header.style.marginBottom='24px'; header.style.paddingBottom='16px'; header.style.borderBottom='1px solid var(--reader-separator)';
+      header.style.marginBottom='24px'; header.style.paddingBottom='16px'; header.style.borderBottom='1px solid var(--reader-separator)'; header.style.textAlign='start';
       const add = (tag,text) => { const node=document.createElement(tag); node.textContent=text; header.append(node); return node; };
       const small = (node,size) => { node.style.fontSize=(size*\(scale))+'px'; node.style.color='var(--reader-secondary)'; node.style.fontFamily='-apple-system,system-ui,sans-serif'; return node; };
       if (metadata.kind === 'brief') {
@@ -203,9 +212,10 @@ struct ArticleWebView: UIViewRepresentable {
       body.style.fontSize='\(scaledFontSize)px';
       // Bold Text in Settings thickens article text too, as it does native text.
       body.style.fontWeight='\(legibilityWeight == .bold ? "600" : "")';
-      body.style.fontFamily='ui-serif,Georgia,serif'; body.style.lineHeight='1.6';
-      body.style.padding='\(presentation.topPadding)px 18px \(presentation.bottomPadding)px';
-      body.style.maxWidth='36em'; body.style.margin='auto'; body.style.overflowWrap='break-word';
+      body.style.fontFamily='\(typography.font.cssFamily)'; body.style.lineHeight='\(typography.lineSpacing.lineHeight)';
+      body.style.padding='\(presentation.topPadding)px \(typography.width.sideMargin)px \(presentation.bottomPadding)px';
+      body.style.maxWidth='\(typography.width.maxWidthEm)em'; body.style.margin='auto'; body.style.overflowWrap='break-word';
+      body.style.textAlign='\(typography.textAlign)';
       [['hyphens','auto'],['-webkit-hyphens','auto'],['text-wrap','pretty'],['hanging-punctuation','first']].forEach(([name,value]) => body.style.setProperty(name,value));
       if (!body.hasAttribute('dir')) body.setAttribute('dir','auto');
       const sizes='\(headings)'.split(',');
@@ -213,9 +223,11 @@ struct ArticleWebView: UIViewRepresentable {
         heading.style.lineHeight='1.2';
         if (heading.parentElement !== header) heading.style.fontSize=sizes[Number(heading.tagName[1])-1];
       });
+      body.querySelectorAll('h1,h2,h3,h4,h5,h6').forEach(heading => heading.style.textAlign='start');
       document.querySelectorAll('a').forEach(link => link.style.color='var(--reader-link)');
       if (footer && footer.isConnected) footer.querySelector('a').style.color='var(--reader-accent)';
-      return {headerHeight: header.offsetTop + header.offsetHeight + 24, contentHeight: root.scrollHeight};
+      const result = {headerHeight: header.offsetTop + header.offsetHeight + 24, contentHeight: root.scrollHeight};
+      return withAnchor(result, anchor);
       })();
       """
   }
@@ -228,6 +240,7 @@ struct ArticleWebView: UIViewRepresentable {
     web.navigationDelegate = context.coordinator
     web.uiDelegate = context.coordinator
     web.scrollView.delegate = context.coordinator
+    context.coordinator.web = web
     web.scrollView.contentInsetAdjustmentBehavior = .never
     web.isOpaque = false
     web.backgroundColor = .clear
@@ -262,10 +275,7 @@ struct ArticleWebView: UIViewRepresentable {
     web.backgroundColor = pageBackground
     web.scrollView.backgroundColor = web.backgroundColor
     if !web.isLoading, context.coordinator.presentation != presentation {
-      context.coordinator.present(
-        web,
-        progress: context.coordinator.restoring
-          ? context.coordinator.position : context.coordinator.currentProgress(web.scrollView))
+      context.coordinator.represent(web)
     }
   }
 
@@ -287,26 +297,37 @@ struct ArticleWebView: UIViewRepresentable {
     private var remeasuring = false
     private var recheckAfterRemeasure = false
     var position = 0.0
+    /// The text anchor of the restore in progress as the style script reported it (the page keeps
+    /// it too, for overlapping restyles), or nil to restore by `position` alone.
+    var pendingAnchor: ReadingAnchor?
+    /// Where `pendingAnchor` lies in the document, in CSS pixels, as last measured.
+    var measuredAnchorY: Double?
+    weak var web: WKWebView?
     var generation = 0
     var layoutObservation: NSKeyValueObservation?
     /// Follows the sentence being read aloud (ListeningViews.swift).
     var listeningObservation: AnyCancellable?
     /// When the reader last started dragging; listening doesn't scroll for a moment after.
     var lastUserScroll = Date.distantPast
-    /// Reads the same heights as the style script, without restyling.
-    static let measureScript = """
+    /// Reads the same heights (and anchor position) as the style script, without restyling.
+    static func measureScript(anchor: ReadingAnchor?) -> String {
+      """
       (() => {
+      \(ArticleWebView.anchorFunctions)
       const header = window[Symbol.for('OfflineReader.articleHeader')];
-      return {headerHeight: header ? header.offsetTop + header.offsetHeight + 24 : 0,
-        contentHeight: document.documentElement.scrollHeight};
+      return withAnchor({headerHeight: header ? header.offsetTop + header.offsetHeight + 24 : 0,
+        contentHeight: document.documentElement.scrollHeight}, \(ArticleWebView.AnchorRequest.restore(anchor).javaScript));
       })();
       """
+    }
     init(_ parent: ArticleWebView) { self.parent = parent }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
       parent.scrollState.onPageLoad?()
-      present(webView, progress: parent.progress)
+      present(webView, progress: parent.progress, anchor: .restore(parent.anchor))
     }
-    func present(_ web: WKWebView, progress: Double) {
+    func present(
+      _ web: WKWebView, progress: Double, anchor: ArticleWebView.AnchorRequest = .restore(nil)
+    ) {
       // Carry the pending target through overlapping appearance/environment updates.
       position = progress
       restoring = true
@@ -318,7 +339,7 @@ struct ArticleWebView: UIViewRepresentable {
       let current = generation
       let expected = loaded
       presentation = parent.presentation
-      web.evaluateJavaScript(parent.styleScript) { value, error in
+      web.evaluateJavaScript(parent.styleScript(anchor: anchor)) { value, error in
         guard current == self.generation, expected == self.loaded else { return }
         guard error == nil else {
           self.restoring = false
@@ -334,6 +355,8 @@ struct ArticleWebView: UIViewRepresentable {
         self.headerHeight = measuredHeader
         self.measuredHeaderHeight = measuredHeader
         self.measuredContentHeight = measuredContent
+        self.pendingAnchor = ArticleWebView.anchor(from: dimensions, progress: progress)
+        self.measuredAnchorY = self.pendingAnchor == nil ? nil : dimensions["anchorY"]?.doubleValue
         let restore: () -> Void = { [weak self, weak web] in
           guard let self, let web else { return }
           self.restoreIfLaidOut(web, generation: current, expected: expected, progress: progress)
@@ -362,14 +385,23 @@ struct ArticleWebView: UIViewRepresentable {
       headerHeight = measuredHeaderHeight * scale
       layoutObservation?.invalidate()
       layoutObservation = nil
-      let offset = ReadingScrollPosition.offset(
-        progress: progress, contentHeight: web.scrollView.contentSize.height,
-        viewportHeight: web.scrollView.bounds.height, headerHeight: headerHeight)
+      let offset =
+        measuredAnchorY.map {
+          ReadingAnchor.contentOffset(
+            anchorY: $0, topInset: parent.chromeInsets.top, zoomScale: scale,
+            contentHeight: web.scrollView.contentSize.height,
+            viewportHeight: web.scrollView.bounds.height)
+        }
+        ?? ReadingScrollPosition.offset(
+          progress: progress, contentHeight: web.scrollView.contentSize.height,
+          viewportHeight: web.scrollView.bounds.height, headerHeight: headerHeight)
       web.scrollView.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
-      position = progress
+      // A text anchor lands on the same paragraph; the fraction there follows from the new layout.
+      let restored = measuredAnchorY == nil ? progress : currentProgress(web.scrollView)
+      position = restored
       lastSaved = Date()
       restoring = false
-      parent.readingProgress?.update(progress)
+      parent.readingProgress?.update(restored)
       showListeningCue(web)
     }
 
@@ -387,7 +419,8 @@ struct ArticleWebView: UIViewRepresentable {
       }
       remeasuring = true
       recheckAfterRemeasure = false
-      web.evaluateJavaScript(Self.measureScript) { [weak self, weak web] value, _ in
+      web.evaluateJavaScript(Self.measureScript(anchor: pendingAnchor)) {
+        [weak self, weak web] value, _ in
         guard let self, current == self.generation, expected == self.loaded else { return }
         self.remeasuring = false
         let recheck = self.recheckAfterRemeasure
@@ -402,6 +435,7 @@ struct ArticleWebView: UIViewRepresentable {
         guard changed || recheck else { return }
         self.measuredHeaderHeight = header
         self.measuredContentHeight = content
+        if self.pendingAnchor != nil { self.measuredAnchorY = dimensions["anchorY"]?.doubleValue }
         self.restoreIfLaidOut(web, generation: current, expected: expected, progress: progress)
       }
     }
@@ -519,7 +553,7 @@ struct ArticleWebView: UIViewRepresentable {
       targetContentOffset: UnsafeMutablePointer<CGPoint>
     ) {
       guard parent.paging else { return }
-      let line = parent.scaledFontSize * 1.6
+      let line = parent.scaledFontSize * parent.typography.lineSpacing.lineHeight
       let page = max(
         120, scrollView.bounds.height - parent.chromeInsets.top - parent.chromeInsets.bottom - line)
       let current = scrollView.contentOffset.y
@@ -544,6 +578,7 @@ struct ArticleWebView: UIViewRepresentable {
       lastSaved = Date()
       position = currentProgress(scroll)
       parent.onProgress(position)
+      recordAnchor(scroll, progress: position)
     }
     func currentProgress(_ scroll: UIScrollView) -> Double {
       ReadingScrollPosition.progress(
