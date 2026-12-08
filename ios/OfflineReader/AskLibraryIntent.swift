@@ -20,6 +20,7 @@ struct AskLibraryIntent: AppIntent {
     -> some IntentResult & ReturnsValue<String> & ProvidesDialog & ShowsSnippetView
   {
     guard AppState.shared.session != nil else { throw IntentError.signedOut }
+    guard AIFeatures.isEnabled() else { throw AskLibraryIntentError.failed(AIFeatures.offMessage) }
     let ai = AppState.shared.localAI
     ai.refreshAvailability()
     guard ai.isAvailable else { throw AskLibraryIntentError.failed(ai.availability.message) }

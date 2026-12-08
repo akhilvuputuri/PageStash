@@ -23,6 +23,7 @@ extension LocalAI {
     return AsyncThrowingStream { continuation in
       let task = Task(priority: .userInitiated) {
         do {
+          guard AIFeatures.isEnabled() else { throw AIFeaturesOff() }
           guard availability == .available else {
             throw LocalModelError.unavailable(availability)
           }

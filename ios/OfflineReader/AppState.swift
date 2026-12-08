@@ -40,6 +40,14 @@ import SwiftUI
   }
   /// Word counts of downloaded articles, for reading-time estimates in the Library.
   @Published var wordCounts: [String: Int] = [:]
+  /// Articles starred on this device (8 December 2026; LibraryManagement.swift). Never synced.
+  @Published private(set) var favourites: Set<String> = []
+  func setFavourite(_ ids: [String], _ on: Bool) {
+    do {
+      try store?.setFavourite(ids, on)
+      favourites = store?.favourites() ?? []
+    } catch { message = error.localizedDescription }
+  }
   @Published var sharedSaves: [SharedSave] = []
   /// Server-written AI reading context for entitled accounts (the owner). The server decides; the
   /// last answer is kept for offline use. On-device notes don't depend on it.
@@ -48,13 +56,20 @@ import SwiftUI
   let localAI = LocalAI()
   /// Saved notes' one-line gists and topics for the items' current content, for Library rows,
   /// search and the Topics filter.
+  /// Empty while Settings' AI switch is off (8 December 2026), which hides row lines and topics
+  /// everywhere; the notes stay stored for when it's turned back on.
   @Published private(set) var notes: [String: NoteDigest] = [:]
   func reloadNotes() {
+    guard AIFeatures.isEnabled() else {
+      notes = [:]
+      return
+    }
     notes = LibraryTopics.current((try? store?.noteDigests()) ?? [:], items: items)
   }
   /// Refreshes one article's entry after its note is saved, without rereading every note.
   func updateNote(_ context: ReadingContext) {
-    guard items.contains(where: { $0.id == context.itemId && $0.contentVersion == context.contentVersion })
+    guard AIFeatures.isEnabled(),
+      items.contains(where: { $0.id == context.itemId && $0.contentVersion == context.contentVersion })
     else { return }
     notes[context.itemId] = NoteDigest(context)
   }
@@ -148,6 +163,7 @@ import SwiftUI
       items = try store?.items() ?? []
       readingUndo = try store?.readingUndo()
       wordCounts = try store?.wordCounts() ?? [:]
+      favourites = store?.favourites() ?? []
       reloadNotes()
       SystemIntegration.update(items: items, store: store, words: wordCounts) { item in
         (try? self.store?.readingPosition(item.id)) ?? item.progress
@@ -318,7 +334,7 @@ import SwiftUI
   /// while it's off or downloading, so the sheet can say so), for accounts the server entitles,
   /// or when a note is already saved.
   func showsReadingContext(_ item: ReadingItem) -> Bool {
-    guard item.status == "ready" else { return false }
+    guard item.status == "ready", AIFeatures.isEnabled() else { return false }
     // A cheap existence check: this runs while views render.
     return localAI.availability.deviceSupportsModel || readingContextEnabled
       || store?.hasReadingContext(item) == true
@@ -328,13 +344,13 @@ import SwiftUI
   }
   /// Starts writing the open article's note quietly, so it's usually ready before the tap.
   func prepareReadingContext(_ itemID: String) {
-    guard !previewMode else { return }
+    guard !previewMode, AIFeatures.isEnabled() else { return }
     localAI.prepare(itemID)
   }
   /// The context saved on this device for the item's current content. Works offline. A device
   /// note is marked stale here once the finished articles have changed.
   func localReadingContext(_ item: ReadingItem) -> ReadingContext? {
-    guard let context = try? store?.readingContext(item) else { return nil }
+    guard AIFeatures.isEnabled(), let context = try? store?.readingContext(item) else { return nil }
     guard context.isLocal else { return context }
     return context.with(stale: context.stale(finishedCount: finishedCount(excluding: item.id)))
   }
@@ -354,6 +370,7 @@ import SwiftUI
   func generateReadingContext(_ item: ReadingItem, regenerate: Bool) async throws
     -> ReadingContext
   {
+    guard AIFeatures.isEnabled() else { throw AIFeaturesOff() }
     localAI.refreshAvailability()
     if localAI.isAvailable { return try await localAI.generate(item) }
     guard readingContextEnabled else { throw LocalModelError.unavailable(localAI.availability) }

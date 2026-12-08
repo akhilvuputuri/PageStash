@@ -198,6 +198,7 @@ struct GetReadingContextIntent: AppIntent {
       throw $article.needsValueError("Which article?")
     }
     let item = try ArticleLibrary.item(id)
+    guard AIFeatures.isEnabled() else { throw ArticleIntentError.aiOff }
     // The same rule as the reader's Reading Context button: devices that can run Apple's model,
     // accounts the server entitles, or a note already saved.
     guard AppState.shared.showsReadingContext(item) else {
@@ -322,7 +323,7 @@ struct MarkDoneReadingIntent: AppIntent {
 }
 
 enum ArticleIntentError: Error, CustomLocalizedStringResourceConvertible {
-  case notFound, nothingToRead, contextUnavailable
+  case notFound, nothingToRead, contextUnavailable, aiOff
   case noContext(String)
   case notFinished(String?)
   var localizedStringResource: LocalizedStringResource {
@@ -330,6 +331,7 @@ enum ArticleIntentError: Error, CustomLocalizedStringResourceConvertible {
     case .notFound: return "That article isn't in your library on this iPhone."
     case .nothingToRead: return "There's nothing unread in your Library."
     case .contextUnavailable: return "Reading Context isn't available on this iPhone."
+    case .aiOff: return "AI features are turned off in PageStash Settings."
     case .noContext(let title):
       return
         "No Reading Context is saved for “\(title)” yet. Open the article and choose Reading Context."

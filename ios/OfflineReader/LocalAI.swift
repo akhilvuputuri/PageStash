@@ -28,6 +28,13 @@ import ReaderCore
   }
   /// Quiet work left a long article for the private cloud, when the reader opens it.
   struct LeftForPrivateCloud: Error {}
+  /// Settings' AI switch is off (8 December 2026): nothing runs, quiet or asked for.
+  var enabled: Bool { AIFeatures.isEnabled() }
+  /// The AI switch was turned off: drop queued work and stop the note being written now.
+  func turnedOff() {
+    queue.removeAll()
+    task?.cancel()
+  }
   let model: any LocalLanguageModel
   @Published private(set) var availability: LocalModelAvailability
   /// The note being written now, for progress in the sheet.
@@ -136,6 +143,7 @@ import ReaderCore
 
   /// Writes the note now, joining a quiet run for the same article or replacing one for another.
   func generate(_ item: ReadingItem) async throws -> ReadingContext {
+    guard enabled else { throw AIFeaturesOff() }
     refreshAvailability()
     guard isAvailable else { throw LocalModelError.unavailable(availability) }
     failures[Self.key(item)] = nil
@@ -171,7 +179,12 @@ import ReaderCore
     let store = state?.store
     let model = self.model
     let id = item.id
+    let enabled = self.enabled
     return AsyncThrowingStream { continuation in
+      guard enabled else {
+        continuation.finish(throwing: AIFeaturesOff())
+        return
+      }
       let task = Task(priority: .userInitiated) {
         let cloud = await self.privateCloudIfAllowed()
         let text = await Task.detached { try? store?.articleText(id) }.value
@@ -196,7 +209,7 @@ import ReaderCore
 
   /// The reader opened an article: prepare its note first, unless a current one exists.
   func prepare(_ itemID: String) {
-    guard let item = state?.items.first(where: { $0.id == itemID }), needsNote(item, orStale: true)
+    guard enabled, let item = state?.items.first(where: { $0.id == itemID }), needsNote(item, orStale: true)
     else { return }
     queue.removeAll { $0 == itemID }
     queue.insert(itemID, at: 0)
@@ -205,7 +218,7 @@ import ReaderCore
   /// While the app is open, prepare a few of the newest unread downloaded articles that have no
   /// note at all, one at a time.
   func pregenerate() {
-    guard let state, foreground, allowsBackground, job == nil else { return }
+    guard let state, enabled, foreground, allowsBackground, job == nil else { return }
     let room = Self.foregroundBudget - foregroundStarted - queue.count
     guard room > 0 else { return }
     refreshAvailability()
@@ -269,7 +282,7 @@ import ReaderCore
   /// `job` and `task` are set synchronously when work starts (`start`), so a second `pump`
   /// before the first task runs can't start another model call.
   private var canRunQuietly: Bool {
-    allowsBackground && foreground && holds == 0 && job == nil && task == nil && isAvailable
+    enabled && allowsBackground && foreground && holds == 0 && job == nil && task == nil && isAvailable
       && !ProcessInfo.processInfo.isLowPowerModeEnabled && !Self.tooHot
   }
   private func pump() {
@@ -310,7 +323,7 @@ import ReaderCore
   /// everything else: it waits while the model is busy and stops for Low Power Mode, heat or an
   /// unavailable model, like quiet work.
   func unattendedGate() -> NoteBackfill.Gate {
-    guard allowsBackground else { return .stop(.turnedOff) }
+    guard allowsBackground, enabled else { return .stop(.turnedOff) }
     if ProcessInfo.processInfo.isLowPowerModeEnabled { return .stop(.lowPower) }
     if Self.tooHot { return .stop(.tooHot) }
     refreshAvailability()
@@ -363,6 +376,10 @@ import ReaderCore
     let store = state?.store
     let items = state?.items ?? []
     let id = item.id
+    // Settings' Note Language, while the model still supports it; else the article's language.
+    let language = AIFeatures.noteLanguage(
+      saved: UserDefaults.standard.string(forKey: AIFeatures.noteLanguageKey),
+      supported: LocalModels.noteLanguages())
     job = Job(itemID: id, quiet: quiet, unattended: unattended)
     // LocalAI lives as long as the app, so strong references to it are fine.
     let task = Task(priority: quiet ? .utility : .userInitiated) { () throws -> ReadingContext in
@@ -389,7 +406,8 @@ import ReaderCore
         }
         let outcome = try await LocalReadingContext.write(
           article: inputs.article, history: inputs.history, finishedTotal: inputs.finishedTotal,
-          topics: inputs.topics, onDevice: model, privateCloud: quiet ? nil : cloud,
+          topics: inputs.topics, language: language, onDevice: model,
+          privateCloud: quiet ? nil : cloud,
           progress: { progress in
             Task { @MainActor in
               if self.job?.itemID == id { self.job?.progress = progress }
@@ -440,4 +458,9 @@ import ReaderCore
       history, finished.count, topics
     )
   }
+}
+
+/// A model feature was asked for while Settings' AI switch is off (8 December 2026).
+struct AIFeaturesOff: LocalizedError {
+  var errorDescription: String? { AIFeatures.offMessage }
 }
