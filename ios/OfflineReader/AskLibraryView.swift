@@ -58,10 +58,15 @@ struct AskLibraryView: View {
     change(&turns[index])
   }
 
-  /// Opens a cited article: the Library closes this sheet first, then presents the reader.
-  private func open(_ id: String) {
+  /// Opens a cited article: the Library closes this sheet first, then presents the reader, which
+  /// scrolls to the cited passage when it is the article's own text (8 December 2026).
+  private func open(_ citation: LibraryQuestion.Citation, answer: String) {
     asking?.cancel()
-    state.open(id)
+    if citation.quotable, !citation.passage.isEmpty {
+      ReaderHighlighter.requestCitation(
+        itemID: citation.articleID, passage: citation.passage, answer: answer)
+    }
+    state.open(citation.articleID)
   }
 }
 
@@ -82,7 +87,7 @@ struct AskTurn: Identifiable, Equatable {
 struct AskConversation: View {
   let turns: [AskTurn]
   let availability: LocalModelAvailability
-  let open: (String) -> Void
+  let open: (LibraryQuestion.Citation, String) -> Void
   var body: some View {
     List {
       if availability != .available {
@@ -138,7 +143,7 @@ struct AskPrivacySection: View {
 struct AskTurnSection: View {
   @Environment(\.themeTokens) private var tokens
   let turn: AskTurn
-  let open: (String) -> Void
+  let open: (LibraryQuestion.Citation, String) -> Void
   var body: some View {
     Section {
       Text(turn.question)
@@ -147,12 +152,12 @@ struct AskTurnSection: View {
       AskAnswerBody(turn: turn)
       if let answer = turn.answer, !answer.citations.isEmpty {
         ForEach(answer.citations) { citation in
-          AskSourceRow(citation: citation) { open(citation.articleID) }
+          AskSourceRow(citation: citation) { open(citation, answer.text) }
         }
       }
     } footer: {
       if let answer = turn.answer, !answer.citations.isEmpty {
-        Text("Sources: the saved articles this answer cited. Tap one to open it.")
+        Text("Sources: the saved articles this answer cited. Tap one to open it at the passage shown.")
           .foregroundStyle(tokens.secondaryInk.color)
       }
     }.readerRowBackground()
@@ -194,34 +199,45 @@ struct AskAnswerBody: View {
 
 /// A cited article: title, site and the passage the answer drew on. Tapping opens it.
 struct AskSourceRow: View {
-  @Environment(\.themeTokens) private var tokens
   let citation: LibraryQuestion.Citation
   let action: () -> Void
+  private var hint: String {
+    citation.quotable ? "Opens the article at this passage." : "Opens the article."
+  }
   var body: some View {
     Button(action: action) {
-      VStack(alignment: .leading, spacing: 4) {
-        Text("[\(citation.number)] \(citation.title)")
-          .font(.subheadline.weight(.semibold))
-          .foregroundStyle(tokens.ink.color)
-        if let site = citation.site {
-          Text(site).font(.footnote).foregroundStyle(tokens.secondaryInk.color)
-        }
-        if !citation.passage.isEmpty {
-          Text(citation.passage)
-            .font(.footnote)
-            .foregroundStyle(tokens.secondaryInk.color)
-            .lineLimit(3)
-        }
-      }
-      .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-      .contentShape(Rectangle())
+      AskSourceLabel(citation: citation)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
     .accessibilityElement(children: .ignore)
     .accessibilityLabel("Source \(citation.number): \(citation.title)")
     .accessibilityValue(citation.site ?? "")
-    .accessibilityHint("Opens the article.")
+    .accessibilityHint(hint)
     .accessibilityAddTraits(.isButton)
+  }
+}
+
+/// A source row's text, apart so each body type-checks quickly on older compilers.
+struct AskSourceLabel: View {
+  @Environment(\.themeTokens) private var tokens
+  let citation: LibraryQuestion.Citation
+  var body: some View {
+    VStack(alignment: .leading, spacing: 4) {
+      Text("[\(citation.number)] \(citation.title)")
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(tokens.ink.color)
+      if let site = citation.site {
+        Text(site).font(.footnote).foregroundStyle(tokens.secondaryInk.color)
+      }
+      if !citation.passage.isEmpty {
+        Text(citation.passage)
+          .font(.footnote)
+          .foregroundStyle(tokens.secondaryInk.color)
+          .lineLimit(3)
+      }
+    }
   }
 }
 

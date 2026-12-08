@@ -186,6 +186,8 @@ final class LibraryQuestionTests: XCTestCase {
     XCTAssertEqual(sources.map(\.articleID), ["a", "b"])
     XCTAssertEqual(sources[1].passages, ["A gist about the second article."])
     XCTAssertTrue(sources[0].passages[0].hasPrefix("Opening of the first article."))
+    // Only an article's own text can be found in it; a gist can't.
+    XCTAssertEqual(sources.map(\.quotable), [true, false])
   }
 
   func testBudgetArithmeticForTheOnDeviceWindow() {
@@ -220,7 +222,22 @@ final class LibraryQuestionTests: XCTestCase {
     XCTAssertEqual(answer.citations.map(\.number), [2, 1])
     XCTAssertEqual(answer.citations.map(\.articleID), ["b", "a"])
     XCTAssertEqual(answer.citations[0].passage, "Pumps two.")
+    XCTAssertTrue(answer.citations[0].quotable)
     XCTAssertFalse(answer.isUncited)
+  }
+
+  func testACitationCarriesThePassageNearestTheAnswer() {
+    let filler = String(repeating: "Unrelated words about gardens and weather. ", count: 20)
+    let text = "Heat pumps cost less to run than gas boilers.\n\n" + filler
+      + "\n\nGrants pay for part of a heat pump installation."
+    let sources = LibraryQuestion.sources(
+      question: "heat pumps", articles: [article("a", "A", text: text)], budgetTokens: 2000)
+    XCTAssertGreaterThan(sources[0].passages.count, 1)
+    let answer = LibraryQuestion.resolve(
+      CitedAnswerDraft(answer: "Grants pay for part of the installation.", sources: [1]),
+      sources: sources, complete: true)
+    XCTAssertTrue(answer.citations[0].passage.contains("Grants pay for part"))
+    XCTAssertFalse(answer.citations[0].passage.contains("cost less to run"))
   }
 
   func testAnswersWithoutValidCitationsAreUncitedAndNotFoundCitesNothing() {

@@ -32,6 +32,7 @@ private struct ReaderHighlightSupport: ViewModifier {
   func body(content: Content) -> some View {
     content
       .background(HighlightPresenter(highlighter: highlighter, item: item))
+      .overlay(alignment: .top) { CitedPassageNotice(highlighter: highlighter) }
       .task(id: item.id) {
         highlighter.prepare(itemID: item.id, store: store, translator: translator)
       }
@@ -40,6 +41,31 @@ private struct ReaderHighlightSupport: ViewModifier {
         highlighter.undoManager = undoManager
       }
       .onChange(of: insets) { _, value in highlighter.insets = (value.top, value.bottom) }
+  }
+}
+
+/// Under the reader's top bar when an Ask Your Library source's cited passage isn't in the
+/// article (8 December 2026). It stays until dismissed, like the translation banner's messages.
+private struct CitedPassageNotice: View {
+  @ObservedObject var highlighter: ReaderHighlighter
+  @Environment(\.themeTokens) private var tokens
+  var body: some View {
+    if let notice = highlighter.citationNotice {
+      HStack(spacing: 8) {
+        Label(notice, systemImage: "text.magnifyingglass")
+          .font(.footnote)
+          .foregroundStyle(tokens.ink.color)
+          .frame(maxWidth: .infinity, alignment: .leading)
+        Button("OK") { highlighter.citationNotice = nil }
+          .font(.footnote.weight(.semibold))
+          .frame(minWidth: 44, minHeight: 44)
+          .accessibilityHint("Dismisses this message")
+      }
+      .padding(.leading, 16).padding(.trailing, 12)
+      .background(.thickMaterial, in: .rect(cornerRadius: 22))
+      .padding(.horizontal)
+      .padding(.top, 8)
+    }
   }
 }
 

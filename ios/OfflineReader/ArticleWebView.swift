@@ -423,6 +423,7 @@ struct ArticleWebView: UIViewRepresentable {
       restoring = false
       parent.readingProgress?.update(restored)
       showListeningCue(web)
+      parent.highlighter?.restoredPosition()
     }
 
     /// The document can lay out again after it was measured, for example after a late viewport

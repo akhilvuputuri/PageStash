@@ -49,6 +49,79 @@ final class ArticleTranslationTests: XCTestCase {
     XCTAssertNil(decoded.translations(for: ["Un."]))
   }
 
+  func testFormattedTranslationsAreStoredBesideTextAndOldCachesStillDecode() throws {
+    let texts = ["Un lien."]
+    let runs = [ArticleTranslation.Run("A "), ArticleTranslation.Run("link", link: "https://example.com/"), ArticleTranslation.Run(".")]
+    let stored = ArticleTranslation.Stored(
+      source: "fr", target: "en", fingerprint: ArticleTranslation.fingerprint(texts),
+      blocks: [0: "A link."], runs: [0: runs])
+    let decoded = try JSONDecoder().decode(
+      ArticleTranslation.Stored.self, from: JSONEncoder().encode(stored))
+    XCTAssertEqual(decoded.formatted(for: texts), [0: runs])
+    XCTAssertNil(decoded.formatted(for: ["Autre."]))
+    // A translation saved before runs existed.
+    let old = #"{"source":"fr","target":"en","fingerprint":"\#(ArticleTranslation.fingerprint(texts))","blocks":{"0":"A link."}}"#
+    let legacy = try JSONDecoder().decode(ArticleTranslation.Stored.self, from: Data(old.utf8))
+    XCTAssertEqual(legacy.translations(for: texts), [0: "A link."])
+    XCTAssertEqual(legacy.formatted(for: texts), [:])
+  }
+
+  func testTheChosenTargetComesFirstAndChoicesAreNamedSortedAndUnique() {
+    // No choice: the iPhone's first language, as before.
+    XCTAssertEqual(ArticleTranslation.offer(source: "fr", chosen: "", preferred: ["en-GB"])?.target, "en-GB")
+    XCTAssertEqual(ArticleTranslation.offer(source: "fr", chosen: nil, preferred: ["en-GB"])?.target, "en-GB")
+    // An English article on an English phone: choosing German offers a translation.
+    XCTAssertNil(ArticleTranslation.offer(source: "en", chosen: nil, preferred: ["en-GB"]))
+    XCTAssertEqual(ArticleTranslation.offer(source: "en", chosen: "de", preferred: ["en-GB"])?.target, "de")
+    // Spanish chosen: a Spanish article still offers the iPhone's language, a French one Spanish.
+    XCTAssertEqual(
+      ArticleTranslation.offer(source: "es-MX", chosen: "es", preferred: ["en-GB", "fr"])?.target, "en-GB")
+    XCTAssertEqual(ArticleTranslation.offer(source: "fr", chosen: "es", preferred: ["en-GB"])?.target, "es")
+    // Spanish chosen on a Spanish iPhone, Spanish article: nothing to offer.
+    XCTAssertNil(ArticleTranslation.offer(source: "es", chosen: "es", preferred: ["es-ES"]))
+    let english = Locale(identifier: "en_US")
+    let choices = ArticleTranslation.choices(["fr", "de", "fr", "en_GB", "zh-Hant"], locale: english)
+    XCTAssertEqual(choices.map(\.id), ["zh-Hant", "en-GB", "fr", "de"].sorted {
+      ArticleTranslation.name($0, locale: english) < ArticleTranslation.name($1, locale: english)
+    })
+    XCTAssertEqual(choices.first { $0.id == "fr" }?.name, "French")
+    XCTAssertEqual(Set(choices.map(\.id)).count, choices.count)
+  }
+
+  func testRunsCollapseWhitespaceLikeTheBlockText() {
+    typealias Run = ArticleTranslation.Run
+    let runs = ArticleTranslation.normalizedRuns([
+      Run("  Un  "), Run("lien", link: "https://example.com/"), Run("   et "),
+      Run("du gras", bold: true), Run(" \n  ligne "), Run("deux", italic: true), Run("\n "),
+    ])
+    XCTAssertEqual(runs, [
+      Run("Un "), Run("lien", link: "https://example.com/"), Run(" et "), Run("du gras", bold: true),
+      Run("\nligne "), Run("deux", italic: true),
+    ])
+    XCTAssertEqual(runs.map(\.text).joined(), "Un lien et du gras\nligne deux")
+    XCTAssertTrue(ArticleTranslation.isFormatted(runs))
+    XCTAssertFalse(ArticleTranslation.isFormatted(ArticleTranslation.normalizedRuns([Run("a "), Run(" b")])))
+    XCTAssertEqual(ArticleTranslation.normalizedRuns([Run("a "), Run(" b")]), [Run("a b")])
+    // Empty lines between lines stay, as the page's block text keeps them.
+    XCTAssertEqual(ArticleTranslation.normalizedRuns([Run("a \n \n b")]).map(\.text), ["a\n\nb"])
+  }
+
+  func testRunsRoundTripThroughAnAttributedString() {
+    typealias Run = ArticleTranslation.Run
+    let runs = [
+      Run("A "), Run("link", link: "https://example.com/a"), Run(" and "),
+      Run("both", bold: true, italic: true), Run(" "), Run("bad", link: "javascript:alert(1)"),
+    ]
+    let attributed = ArticleTranslation.attributed(runs)
+    XCTAssertEqual(String(attributed.characters), "A link and both bad")
+    let back = ArticleTranslation.runs(attributed)
+    // Only web links come back; the rest of the text is kept as text.
+    XCTAssertEqual(back, [
+      Run("A "), Run("link", link: "https://example.com/a"), Run(" and "),
+      Run("both", bold: true, italic: true), Run(" bad"),
+    ])
+  }
+
   func testLanguagesAreComparedByLanguageAndScript() {
     XCTAssertTrue(ArticleTranslation.sameLanguage("en-US", "en_GB"))
     XCTAssertTrue(ArticleTranslation.sameLanguage("EN", "en-AU"))
@@ -116,6 +189,9 @@ final class ArticleTranslationTests: XCTestCase {
     XCTAssertEqual(ArticleTranslation.noteOffer(note, preferred: ["en-GB"])?.source, "fr")
     XCTAssertEqual(ArticleTranslation.noteOffer(note, preferred: ["en-GB"])?.target, "en-GB")
     XCTAssertNil(ArticleTranslation.noteOffer(note, preferred: ["fr-CA"]))
+    // The Translate Into choice applies to notes, falling back the same way.
+    XCTAssertEqual(ArticleTranslation.noteOffer(note, chosen: "de", preferred: ["en-GB"])?.target, "de")
+    XCTAssertEqual(ArticleTranslation.noteOffer(note, chosen: "fr", preferred: ["en-GB"])?.target, "en-GB")
     let english = ReadingContext(
       itemId: "b", contentVersion: 1, generatedAt: "", model: "apple-on-device", historyCount: 0,
       summary: "The cat sleeps on the sofa while the rain falls gently over the sleeping city.")
