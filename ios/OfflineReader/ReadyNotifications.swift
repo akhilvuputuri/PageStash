@@ -15,6 +15,9 @@ import UserNotifications
   static var enabled: Bool { UserDefaults.standard.bool(forKey: ReadyNotices.settingKey) }
   private var pending: [ReadyNotices.Article] = []
   private var flushTask: Task<Void, Never>?
+  /// Keeps a backgrounded app running until the grouping wait ends and the notification is
+  /// posted, so it isn't lost when iOS suspends the app (review, 8 December 2026).
+  private var keepAlive = UIBackgroundTaskIdentifier.invalid
 
   /// Makes taps open the article. Called before launch finishes, so a tap that launches the app
   /// is delivered.
@@ -32,6 +35,12 @@ import UserNotifications
         item, appActive: UIApplication.shared.applicationState == .active, enabled: Self.enabled)
     else { return }
     pending.append(.init(id: item.id, title: item.title))
+    if keepAlive == .invalid {
+      keepAlive = UIApplication.shared.beginBackgroundTask(withName: "Ready to read") {
+        // Out of time: iOS needs the task ended now.
+        MainActor.assumeIsolated { ReadyNotifications.shared.endKeepAlive() }
+      }
+    }
     // Downloads that finish close together become one notification.
     flushTask?.cancel()
     flushTask = Task { @MainActor in
@@ -48,6 +57,7 @@ import UserNotifications
     flushTask = nil
     let articles = pending
     pending = []
+    defer { endKeepAlive() }
     // Opened meanwhile: the Library shows them, so no notification.
     guard Self.enabled, UIApplication.shared.applicationState != .active,
       let notice = ReadyNotices.notice(for: articles)
@@ -59,6 +69,12 @@ import UserNotifications
     if let id = notice.itemID { content.userInfo = [ReadyNotices.itemKey: id] }
     try? await UNUserNotificationCenter.current().add(
       UNNotificationRequest(identifier: notice.identifier, content: content, trigger: nil))
+  }
+
+  private func endKeepAlive() {
+    guard keepAlive != .invalid else { return }
+    UIApplication.shared.endBackgroundTask(keepAlive)
+    keepAlive = .invalid
   }
 
   nonisolated func userNotificationCenter(

@@ -581,6 +581,33 @@ final class LocalModelTests: XCTestCase {
     }
   }
 
+  func testAnEmptyCombinedNoteIsMarkedNotFailedAndStepsCountRealCalls() async throws {
+    let text = (1...6000).map { "Sentence \($0) about rocks." }.joined(separator: " ")
+    // Long enough that the notes need more than one combining call in the first round.
+    let longNote = (1...100).map { "fact\($0)" }.joined(separator: " ")
+    var combineCalls = 0
+    let model = FakeModel { instructions, _ in
+      if instructions.contains("one part") { return longNote }
+      if instructions.contains("combine") {
+        combineCalls += 1
+        return combineCalls == 1 ? "  " : "Combined notes on these parts."
+      }
+      return self.sectioned
+    }
+    let steps = Steps()
+    let context = try await LocalReadingContext.generate(
+      article: article(text), history: history, finishedTotal: 2, model: model,
+      progress: { steps.append($0) })
+    XCTAssertEqual(context.summary, "About volcanoes.", "One empty group doesn't sink the note")
+    XCTAssertEqual(context.excerpted, true, "Its parts weren't read into the note")
+    let combining = steps.values.compactMap { progress -> (Int, Int)? in
+      if case .combining(let group, let total) = progress.step { return (group, total) }
+      return nil
+    }
+    XCTAssertEqual(combining.count, combineCalls, "One step per real combining call")
+    for (group, total) in combining { XCTAssertLessThanOrEqual(group, total) }
+  }
+
   func testShortPartNotesThatFitSkipCombining() async throws {
     let text = (1...6000).map { "Sentence \($0) about rocks." }.joined(separator: " ")
     let model = FakeModel { instructions, _ in

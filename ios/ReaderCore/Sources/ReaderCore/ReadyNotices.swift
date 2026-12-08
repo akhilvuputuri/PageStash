@@ -13,11 +13,21 @@ public enum ReadyNotices {
   /// The user-info key holding the article ID to open.
   public static let itemKey = "item"
 
+  /// How recently an article must have been saved to be announced: a newly saved article, not
+  /// an older one whose download only now had room or was restored (review, 8 December 2026).
+  public static let recentlySaved: TimeInterval = 24 * 60 * 60
+
   /// Whether a download that just completed is worth announcing: an unread, unarchived article
-  /// in the Library, finished while the app isn't on screen, with the switch on.
-  public static func announces(_ item: ReadingItem, appActive: Bool, enabled: Bool) -> Bool {
-    enabled && !appActive && item.kind == "article" && !item.archived && !item.isTrashed
-      && !item.deleted && item.progress == 0
+  /// in the Library, saved within `recentlySaved`, finished while the app isn't on screen, with
+  /// the switch on.
+  public static func announces(
+    _ item: ReadingItem, appActive: Bool, enabled: Bool, now: Date = Date()
+  ) -> Bool {
+    guard enabled, !appActive, item.kind == "article", !item.archived, !item.isTrashed,
+      !item.deleted, item.progress == 0,
+      let saved = ArticleFilters.savedDate(item.capturedAt)
+    else { return false }
+    return now.timeIntervalSince(saved) <= recentlySaved
   }
 
   public struct Notice: Equatable, Sendable {

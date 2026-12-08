@@ -3,19 +3,33 @@ import XCTest
 @testable import ReaderCore
 
 final class ReadyNoticesTests: XCTestCase {
-  func item(_ id: String, progress: Double = 0, archived: Bool = false, kind: String = "article")
-    -> ReadingItem
-  {
-    ReadingItem(id: id, title: "T \(id)", kind: kind, progress: progress, archived: archived, assets: [])
+  func item(
+    _ id: String, progress: Double = 0, archived: Bool = false, kind: String = "article",
+    captured: String = "2026-12-08T09:00:00.000Z"
+  ) -> ReadingItem {
+    ReadingItem(
+      id: id, title: "T \(id)", kind: kind, capturedAt: captured, progress: progress,
+      archived: archived, assets: [])
+  }
+  let now = ISO8601DateFormatter().date(from: "2026-12-08T12:00:00Z")!
+
+  func testOnlyNewlySavedArticlesAreAnnounced() {
+    XCTAssertTrue(ReadyNotices.announces(item("a"), appActive: false, enabled: true, now: now))
+    // An older unread article downloaded only now (room freed, download restored) isn't news.
+    XCTAssertFalse(
+      ReadyNotices.announces(
+        item("a", captured: "2026-12-06T09:00:00Z"), appActive: false, enabled: true, now: now))
+    XCTAssertFalse(
+      ReadyNotices.announces(item("a", captured: ""), appActive: false, enabled: true, now: now))
   }
 
   func testOnlyUnreadLibraryArticlesFinishedInTheBackgroundAreAnnounced() {
-    XCTAssertTrue(ReadyNotices.announces(item("a"), appActive: false, enabled: true))
-    XCTAssertFalse(ReadyNotices.announces(item("a"), appActive: true, enabled: true))
-    XCTAssertFalse(ReadyNotices.announces(item("a"), appActive: false, enabled: false))
-    XCTAssertFalse(ReadyNotices.announces(item("a", progress: 0.2), appActive: false, enabled: true))
-    XCTAssertFalse(ReadyNotices.announces(item("a", archived: true), appActive: false, enabled: true))
-    XCTAssertFalse(ReadyNotices.announces(item("a", kind: "brief"), appActive: false, enabled: true))
+    XCTAssertTrue(ReadyNotices.announces(item("a"), appActive: false, enabled: true, now: now))
+    XCTAssertFalse(ReadyNotices.announces(item("a"), appActive: true, enabled: true, now: now))
+    XCTAssertFalse(ReadyNotices.announces(item("a"), appActive: false, enabled: false, now: now))
+    XCTAssertFalse(ReadyNotices.announces(item("a", progress: 0.2), appActive: false, enabled: true, now: now))
+    XCTAssertFalse(ReadyNotices.announces(item("a", archived: true), appActive: false, enabled: true, now: now))
+    XCTAssertFalse(ReadyNotices.announces(item("a", kind: "brief"), appActive: false, enabled: true, now: now))
   }
 
   func testOneArticleOpensItAndSeveralMakeOneSummary() {

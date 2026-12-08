@@ -610,9 +610,11 @@ import SwiftUI
       do {
         try await self.sync(forceManifest: true)
         BackgroundDiagnostics.shared.finish(run, outcome: "success")
+        await ReadyNotifications.shared.flush()
         task.setTaskCompleted(success: true)
       } catch {
         BackgroundDiagnostics.shared.finish(run, outcome: BackgroundDiagnostics.errorCode(error))
+        await ReadyNotifications.shared.flush()
         task.setTaskCompleted(success: false)
       }
     }
@@ -795,6 +797,7 @@ struct ReaderRoute: Identifiable, Equatable {
         if value == .background {
           state.scheduleRefresh()
           BackgroundNotes.shared.schedule()
+          Task { await ReadyNotifications.shared.flush() }
           // The reader may be open: its article and position reach the widgets now.
           SystemIntegration.refreshWidgets()
         }

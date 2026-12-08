@@ -458,15 +458,20 @@ public enum LocalReadingContext {
         TokenEstimate.tokens(LongArticleNotes.material(notes)) > plan.materialTokens
       {
         let groups = LongArticleNotes.groups(notes, budgetTokens: plan.partTokens)
+        // Only groups of two or more need a call; a single note passes through.
+        let roundCalls = groups.filter { $0.count > 1 }.count
+        var roundCall = 0
         var combined: [LongArticleNotes.Note] = []
-        for (index, group) in groups.enumerated() {
+        var roundDeclined = false
+        for group in groups {
           guard group.count > 1, let first = group.first, let last = group.last else {
             combined += group
             continue
           }
+          roundCall += 1
           try Task.checkCancellation()
           progress(
-            Progress(step: .combining(group: index + 1, of: groups.count), fraction: fraction()))
+            Progress(step: .combining(group: roundCall, of: roundCalls), fraction: fraction()))
           do {
             let note = try await condense(
               instructions: LongArticleNotes.combineInstructions,
@@ -474,14 +479,21 @@ public enum LocalReadingContext {
                 title: article.title, first: first.first, last: last.last, of: parts.count,
                 notes: LongArticleNotes.material(group)),
               model: model, plan: plan, checkpoint: checkpoint)
-            guard !note.isEmpty else { throw LocalModelError.emptyAnswer }
-            combined.append(.init(first: first.first, last: last.last, text: note))
+            if note.isEmpty {
+              // Like an empty part note: these parts aren't in the note, which says so.
+              declined += 1
+            } else {
+              combined.append(.init(first: first.first, last: last.last, text: note))
+            }
           } catch LocalModelError.guardrail {
             declined += 1
+            roundDeclined = true
           }
           calls += 1
         }
-        guard !combined.isEmpty else { throw LocalModelError.guardrail }
+        guard !combined.isEmpty else {
+          throw roundDeclined ? LocalModelError.guardrail : LocalModelError.emptyAnswer
+        }
         notes = combined
       }
       // Only a note that read every part is unmarked.
