@@ -39,6 +39,24 @@ final class LocalStoreTests: XCTestCase {
     XCTAssertNotNil(try reopened.readerURL(item.id))
     XCTAssertTrue(try reopened.search("article").contains(item.id))
   }
+  func testAcceptSaysWhichFileCompletedTheDownload() throws {
+    let html = Data("<p>Ready</p>".utf8)
+    let image = Data([5, 6, 7])
+    let content = asset(html)
+    let picture = asset(image, role: "image")
+    let item = ReadingItem(id: UUID().uuidString, title: "Ready", assets: [content, picture])
+    let store = try LocalStore(root: root)
+    try store.apply(LibraryPage(items: [item], cursor: 1))
+    func accept(_ data: Data, _ asset: Asset) throws -> Bool {
+      // A new URL each time: URLs cache the file size they read.
+      let temporary = root.appendingPathComponent(UUID().uuidString)
+      try data.write(to: temporary)
+      return try store.accept(temporary, itemID: item.id, version: 1, asset: asset)
+    }
+    XCTAssertFalse(try accept(html, content))
+    XCTAssertTrue(try accept(image, picture))
+    XCTAssertFalse(try accept(image, picture), "Already complete: a repeat doesn't complete it again")
+  }
   func testWordCountsAreCapturedOnInstallAndClearedOnDelete() throws {
     let html = Data("<h1>Title</h1><p>One two three four five.</p><p>Six seven</p>".utf8)
     let content = asset(html)
