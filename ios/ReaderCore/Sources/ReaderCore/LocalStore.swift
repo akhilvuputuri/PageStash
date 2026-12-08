@@ -146,6 +146,7 @@ public final class LocalStore: @unchecked Sendable {
         try? execute("DELETE FROM translations WHERE item=?", [item.id])
         try? deleteNotes(item.id)
         try? unpin(item.id)
+        try? execute("DELETE FROM meta WHERE key=?", ["favourite:\(item.id)"])
       }
     }
   }
@@ -181,6 +182,8 @@ public final class LocalStore: @unchecked Sendable {
         try execute("DELETE FROM lengths WHERE id=?", [id])
         try execute("DELETE FROM contexts WHERE item=?", [id])
         try execute("DELETE FROM translations WHERE item=?", [id])
+        // A permanently deleted article's local star goes with it (8 December 2026).
+        try execute("DELETE FROM meta WHERE key=?", ["favourite:\(id)"])
         try deleteNotes(id)
       }
     }
@@ -661,6 +664,35 @@ public final class LocalStore: @unchecked Sendable {
       Set(
         try rows("SELECT substr(key,8) FROM meta WHERE key LIKE 'pinned:%'").compactMap(\.first))
     }) ?? []
+  }
+  /// Favourites (8 December 2026): a star kept on this device only, never synced. Stored like
+  /// pins, one `favourite:<id>` row in `meta` each, so they go with the library on sign-out.
+  public func favourites() -> Set<String> {
+    (try? synchronized {
+      Set(
+        try rows("SELECT substr(key,11) FROM meta WHERE key LIKE 'favourite:%'").compactMap(\.first))
+    }) ?? []
+  }
+  /// Stars (or unstars) the articles in one transaction.
+  public func setFavourite(_ ids: [String], _ on: Bool) throws {
+    try synchronized {
+      try execute("BEGIN IMMEDIATE")
+      do {
+        for id in ids {
+          if on {
+            try execute(
+              "INSERT INTO meta(key,value) VALUES(?, '1') ON CONFLICT(key) DO UPDATE SET value='1'",
+              ["favourite:\(id)"])
+          } else {
+            try execute("DELETE FROM meta WHERE key=?", ["favourite:\(id)"])
+          }
+        }
+        try execute("COMMIT")
+      } catch {
+        try? execute("ROLLBACK")
+        throw error
+      }
+    }
   }
   private func unpin(_ id: String) throws {
     try execute("DELETE FROM meta WHERE key=?", ["pinned:\(id)"])

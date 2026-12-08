@@ -5,15 +5,20 @@ import Foundation
 /// over the local library, so they work offline and are tested without the app.
 public enum ArticleFilters {
   /// What an article has beyond its library item: its source as the Library shows it, its word
-  /// count once downloaded, and the topics of its saved note.
+  /// count once downloaded, and the topics of its saved note. Update, 8 December 2026: and whether
+  /// it is a favourite on this device (`LocalStore.favourites`), for the Library's quick filters.
   public struct Facts: Equatable, Sendable {
     public let source: String?
     public let words: Int?
     public let topics: [String]
-    public init(source: String? = nil, words: Int? = nil, topics: [String] = []) {
+    public let favourite: Bool
+    public init(
+      source: String? = nil, words: Int? = nil, topics: [String] = [], favourite: Bool = false
+    ) {
       self.source = source
       self.words = words
       self.topics = topics
+      self.favourite = favourite
     }
     /// The whole article's reading time, as the Library shows it (about 230 words a minute).
     public var minutes: Int? { ReadingWidget.minutesLeft(words: words, position: 0) }
@@ -30,6 +35,11 @@ public enum ArticleFilters {
     case minutesAtLeast(Int)
     case archived(Bool)
     case doneReading(Bool)
+    /// Starred on this device (8 December 2026).
+    case favourite(Bool)
+    /// Opened and read some way (synced progress above zero), as the Library row's progress bar
+    /// shows it (8 December 2026).
+    case started(Bool)
   }
 
   public enum SortKey: Equatable, Sendable { case title, saved, minutes }
@@ -89,6 +99,10 @@ public enum ArticleFilters {
       return item.archived == value
     case .doneReading(let value):
       return isDone(item) == value
+    case .favourite(let value):
+      return facts.favourite == value
+    case .started(let value):
+      return (item.progress > 0) == value
     }
   }
 

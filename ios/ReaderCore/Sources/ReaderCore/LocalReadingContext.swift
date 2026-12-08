@@ -110,11 +110,12 @@ public enum LocalPrompts {
 
   /// Instructions for the note, which is generated with Apple's guided generation: the fields and
   /// their limits are in the schema (`GuidedNote` in the app), so these say only what the schema
-  /// can't.
-  public static func noteInstructions(hasHistory: Bool) -> String {
+  /// can't. Update, 8 December 2026: `language` is Settings' Note Language (a language
+  /// identifier); nil keeps the article's language, as before.
+  public static func noteInstructions(hasHistory: Bool, language: String? = nil) -> String {
     var lines = [
       "You help one reader understand a new article\(hasHistory ? " and how it relates to articles they have already finished" : ""). \(untrusted)",
-      "Write every field in the article's language, in plain sentences without markdown.",
+      "Write every field in \(AIFeatures.instruction(language: language)), in plain sentences without markdown.",
     ]
     if hasHistory {
       lines.append(
@@ -317,7 +318,7 @@ public enum LocalReadingContext {
   /// it grows; without it, every call is a plain request, which is what background work should use.
   public static func write(
     article: LocalArticle, history newestFirst: [HistoryEntry], finishedTotal: Int,
-    topics: [String] = [], onDevice: any LocalLanguageModel,
+    topics: [String] = [], language: String? = nil, onDevice: any LocalLanguageModel,
     privateCloud: (any LocalLanguageModel)?, now: Date = Date(),
     progress: @escaping @Sendable (Progress) -> Void = { _ in },
     partial: (@Sendable (ReadingContext) -> Void)? = nil
@@ -329,7 +330,7 @@ public enum LocalReadingContext {
       do {
         let context = try await generate(
           article: article, history: newestFirst, finishedTotal: finishedTotal, topics: topics,
-          model: cloud, now: now, progress: progress, partial: partial)
+          language: language, model: cloud, now: now, progress: progress, partial: partial)
         return Outcome(context: context, cloudFallback: nil)
       } catch is CancellationError {
         throw CancellationError()
@@ -340,7 +341,7 @@ public enum LocalReadingContext {
     }
     var context = try await generate(
       article: article, history: newestFirst, finishedTotal: finishedTotal, topics: topics,
-      model: onDevice, now: now, progress: progress, partial: partial)
+      language: language, model: onDevice, now: now, progress: progress, partial: partial)
     if let fallback {
       context = context.with(cloudFallback: ReadingContext.cloudFallbackCode(fallback))
     }
@@ -349,7 +350,8 @@ public enum LocalReadingContext {
 
   public static func generate(
     article: LocalArticle, history newestFirst: [HistoryEntry], finishedTotal: Int,
-    topics: [String] = [], model: any LocalLanguageModel, now: Date = Date(),
+    topics: [String] = [], language: String? = nil, model: any LocalLanguageModel,
+    now: Date = Date(),
     progress: @escaping @Sendable (Progress) -> Void = { _ in },
     partial: (@Sendable (ReadingContext) -> Void)? = nil
   ) async throws -> ReadingContext {
@@ -361,7 +363,7 @@ public enum LocalReadingContext {
       do {
         return try await attempt(
           article: article, text: text, history: newestFirst, finishedTotal: finishedTotal,
-          topics: topics, model: model,
+          topics: topics, language: language, model: model,
           plan: Plan(
             contextTokens: model.contextTokens, reservedTokens: model.reservedTokens,
             tokenRatio: ratio, scale: scale, relations: !newestFirst.isEmpty), now: now,
@@ -376,7 +378,8 @@ public enum LocalReadingContext {
 
   static func attempt(
     article: LocalArticle, text: String, history newestFirst: [HistoryEntry], finishedTotal: Int,
-    topics: [String], model: any LocalLanguageModel, plan: Plan, now: Date,
+    topics: [String], language: String? = nil, model: any LocalLanguageModel, plan: Plan,
+    now: Date,
     progress: @escaping @Sendable (Progress) -> Void,
     partial: (@Sendable (ReadingContext) -> Void)?
   ) async throws -> ReadingContext {
@@ -433,7 +436,8 @@ public enum LocalReadingContext {
     let vocabulary = LibraryTopics.vocabulary(topics, budgetTokens: plan.topicTokens)
     try Task.checkCancellation()
     let request = NoteRequest(
-      instructions: LocalPrompts.noteInstructions(hasHistory: !history.isEmpty),
+      instructions: LocalPrompts.noteInstructions(
+        hasHistory: !history.isEmpty, language: language),
       prompt: LocalPrompts.contextPrompt(
         title: article.title, site: article.site, material: material, isNotes: isNotes,
         history: history, topics: vocabulary),

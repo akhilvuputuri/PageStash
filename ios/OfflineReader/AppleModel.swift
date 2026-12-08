@@ -24,6 +24,18 @@ enum LocalModels {
     return UnavailableModel()
   }
 
+  /// The languages the on-device model writes, as identifiers ("en-Latn-US", "zh-Hans-CN"), for
+  /// Settings' Note Language (8 December 2026). Empty on iOS 17–25 and in builds without the
+  /// FoundationModels SDK.
+  static func noteLanguages() -> [String] {
+    #if canImport(FoundationModels)
+      if #available(iOS 26.0, macOS 26.0, *) {
+        return SystemLanguageModel.default.supportedLanguages.map(\.maximalIdentifier)
+      }
+    #endif
+    return []
+  }
+
   /// Apple's Private Cloud Compute model, when this build carries Apple's managed entitlement and
   /// the system has the API (iOS 27). Nil otherwise. Whether the reader allowed it is the
   /// caller's check (`PrivateCloudPolicy.settingKey`); availability and quota are checked per use.
