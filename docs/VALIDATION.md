@@ -1367,6 +1367,14 @@ Branch `fix/extraction-sandbox`, on `e0ae7f4` (the reviewed head of `fix/backend
   - CI's App Intents description check also runs on the widget extension's metadata (`PlugIns/ReaderWidget.appex`), which now carries the configuration intent.
   - Tested: `swift test` 263 tests, 0 failures (new: an empty combined note marks the note instead of failing and the combining steps equal the real calls; announcements only for recently saved articles). Headless `xcodebuild test` on the iOS 27.2 iPhone 17e simulator: 46 of 46 passed. The background-task path was not run on a device.
 
+### Release 0.7.3 (build floor 20) (8 December 2026)
+
+- **Version.** `MARKETING_VERSION, BUILD` is `0.7.3`, `20`; the project was regenerated with `/usr/bin/python3 scripts/generate-project.py`. Tagging follows the owner's "u can just keep going" of 8 December 2026 (given after being told a tag needed a go-ahead), as for 0.7.2; the `v0.7.3` tag push is recorded separately.
+- **What the app build carries** (all merged on 8 December 2026, entries above), from issue #92: library management and the AI Features switch with Note Language (#101, rows 13 and 17); opening cited passages from Ask Your Library and translation choices, plus the image-tap fix for highlights (#103, rows 15 and 16); every part of long articles read, configurable widgets and ready-to-read notifications (#104, rows 14, 20 and 24). Plus everything in 0.7.2.
+- **Xcode Cloud.** `v0.7.2` produced build 19 (its archive check succeeded; its App Store Connect status was not observed), so Next Build Number should be 20 or higher; `ci_post_clone.sh` refuses the archive if it is lower. The result of the `v0.7.3` tag build is recorded after it finishes.
+- **Permissions.** No Info.plist, entitlement or extension change since 0.7.2. Ready-to-read notifications ask for notification permission (alerts only) only when the owner turns them on in Settings.
+- **Not verified before release.** None of these changes has run on a physical iPhone. Not seen anywhere: real on-device model output in a chosen Note Language or for combined long-article notes, a real translation (Translate Into, Bilingual View, kept formatting), Ask Your Library opening a cited passage end to end, a configured widget on a Home Screen, and a real background ready notification and its tap.
+
 ## Not yet tested
 
 - On-device Reading Context against Apple's real on-device model: prompt fit, part sizes, parse success, output quality, guardrail refusals, injection resistance, latency per note and question answers. The development Mac reported `modelNotReady` throughout 12 November 2026.
