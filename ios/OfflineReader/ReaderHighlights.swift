@@ -49,6 +49,8 @@ import WebKit
   private var positionRestored = false
   /// Shown over the article when a cited passage isn't in this version of it.
   @Published var citationNotice: String?
+  /// The selection menu's Explain, for the sheet (ReaderLookup.swift, 8 December 2026).
+  @Published var lookup: QuickLookupRequest?
 
   func prepare(itemID: String, store: LocalStore?, translator: ReaderTranslator) {
     prepare(itemID: itemID, store: store, phases: translator.$phase.eraseToAnyPublisher())
@@ -439,8 +441,8 @@ import WebKit
   }
 }
 
-/// The reader's web view: adds Highlight and Add Note to the text selection menu, and shows a
-/// tapped highlight's menu.
+/// The reader's web view: adds Highlight, Add Note and Explain to the text selection menu, and
+/// shows a tapped highlight's menu.
 final class ReaderWebView: WKWebView {
   weak var highlighter: ReaderHighlighter? {
     didSet { menuDelegate.highlighter = highlighter }
@@ -454,17 +456,35 @@ final class ReaderWebView: WKWebView {
 
   override func buildMenu(with builder: UIMenuBuilder) {
     super.buildMenu(with: builder)
-    guard builder.system == .context, let highlighter, highlighter.canHighlightSelection else {
-      return
+    guard builder.system == .context else { return }
+    let actions = selectionActions(
+      aiEnabled: AIFeatures.isEnabled(), availability: AppState.shared.localAI.availability)
+    guard !actions.isEmpty else { return }
+    builder.insertChild(UIMenu(options: .displayInline, children: actions), atStartOfMenu: .root)
+  }
+
+  /// Highlight and Add Note while the original text shows; Explain while AI features are on
+  /// (`QuickLookup.offersExplain`). The system's own items, Look Up among them, follow.
+  func selectionActions(aiEnabled: Bool, availability: LocalModelAvailability) -> [UIAction] {
+    guard let highlighter else { return [] }
+    var actions: [UIAction] = []
+    if highlighter.canHighlightSelection {
+      actions.append(
+        UIAction(title: "Highlight", image: UIImage(systemName: "highlighter")) {
+          [weak highlighter] _ in highlighter?.highlightSelection(addingNote: false)
+        })
+      actions.append(
+        UIAction(title: "Add Note", image: UIImage(systemName: "note.text.badge.plus")) {
+          [weak highlighter] _ in highlighter?.highlightSelection(addingNote: true)
+        })
     }
-    let highlight = UIAction(title: "Highlight", image: UIImage(systemName: "highlighter")) {
-      [weak highlighter] _ in highlighter?.highlightSelection(addingNote: false)
+    if QuickLookup.offersExplain(aiEnabled: aiEnabled, availability: availability) {
+      actions.append(
+        UIAction(title: "Explain", image: UIImage(systemName: "sparkles")) { [weak self] _ in
+          self?.explainSelection()
+        })
     }
-    let note = UIAction(title: "Add Note", image: UIImage(systemName: "note.text.badge.plus")) {
-      [weak highlighter] _ in highlighter?.highlightSelection(addingNote: true)
-    }
-    builder.insertChild(
-      UIMenu(options: .displayInline, children: [highlight, note]), atStartOfMenu: .root)
+    return actions
   }
 
   /// A tap in the article: if it landed on a highlight and `claim` agrees, show its menu.

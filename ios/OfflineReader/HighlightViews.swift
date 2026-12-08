@@ -84,6 +84,7 @@ private struct HighlightPresenter: View {
       .sheet(isPresented: $highlighter.showsList) {
         HighlightsSheet(highlighter: highlighter, item: item)
       }
+      .sheet(item: $highlighter.lookup) { QuickLookupSheet(request: $0, title: item.title) }
       .alert(
         "Couldn't Save",
         isPresented: Binding(
