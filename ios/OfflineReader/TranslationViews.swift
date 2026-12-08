@@ -45,8 +45,10 @@ import SwiftUI
     let installed: Bool
   }
   @Published private(set) var phase = Phase.original
-  /// Set when Translate applies: the languages differ and Apple supports the pair.
-  @Published private(set) var offer: Offer?
+  /// Set when Translate applies: the languages differ and Apple supports the pair. Set by
+  /// `prepare`; settable inside the app module only so tests can stand in for Apple's
+  /// availability check, which the simulator answers "unsupported" for every pair.
+  @Published var offer: Offer?
   /// Bumped to ask the reader for a translation session (see `TranslationSessionHost`).
   @Published private(set) var sessionRequest = 0
   /// Languages Apple can translate into, for the Translation Language menu (iOS 18 and later).
@@ -65,14 +67,19 @@ import SwiftUI
   var topInset = 0.0
   /// The page's blocks' original text, once read from the page.
   private var texts: [String]?
-  private var translations: [Int: String] = [:]
+  private(set) var translations: [Int: String] = [:]
   private var cached: ArticleTranslation.Stored?
   /// The Translation Language choice this offer was made for; empty for the default.
   private var chosenTarget = ""
   /// Show each translation under its original paragraph instead of in its place.
   private(set) var bilingual = false
   /// Translations that kept links or emphasis, by block index (iOS 26.4 and later).
-  private var formatted: [Int: [ArticleTranslation.Run]] = [:]
+  private(set) var formatted: [Int: [ArticleTranslation.Run]] = [:]
+  /// Changes whenever the article or the target language changes, i.e. whenever `translations`
+  /// is reset: a batch that returns afterwards belongs to the old ones and is dropped, not
+  /// merged (review fix, 8 December 2026; before, only the article was checked, so a batch in
+  /// the previous language could join the new one's translations and be saved under its pair).
+  private var languages = 0
   /// Changes whenever a run must stop applying its results: Translate, Show Original, Cancel, a
   /// failure, a new page. Each run keeps the value it started with.
   private var generation = 0
@@ -94,6 +101,7 @@ import SwiftUI
     self.store = store
     chosenTarget = target
     generation += 1
+    languages += 1
     phase = .original
     offer = nil
     if !sameArticle {
@@ -123,8 +131,7 @@ import SwiftUI
       }
       guard
         let pair = ArticleTranslation.offer(
-          source: sourceLanguage,
-          preferred: ArticleTranslation.targets(chosen: target, preferred: Locale.preferredLanguages))
+          source: sourceLanguage, chosen: target, preferred: Locale.preferredLanguages)
       else { return }
       // Regional identifiers (en-SG, pt-PT) may be unknown to the check; try the language alone.
       for candidate in ArticleTranslation.pairCandidates(source: pair.source, target: pair.target) {
@@ -213,73 +220,93 @@ import SwiftUI
     return false
   }
 
+  /// One batch's translations by block index: the text, and its runs when the formatting was
+  /// kept.
+  typealias BatchResult = [Int: (text: String, runs: [ArticleTranslation.Run]?)]
+
+  /// Translates the blocks not yet translated, a batch at a time, with `translate` (Apple's
+  /// session in the app, a stand-in in tests), filling in the page as each batch returns. A batch
+  /// is kept only while the article and the target language are the ones it was sent for; it is
+  /// shown only while this run is still current.
+  func runBatches(
+    translate: ([ArticleTranslation.Block], [Int: [ArticleTranslation.Run]]) async throws
+      -> BatchResult,
+    message: (Error, Offer) -> String
+  ) async {
+    guard isTranslating, let texts, let offer else { return }
+    let current = generation
+    let page = url
+    let language = languages
+    let pending = ArticleTranslation.pending(texts, translated: translations)
+    let total = translations.count + pending.count
+    // Blocks with links or emphasis, sent with their formatting where Apple can keep it.
+    let runs = Self.keepsFormatting && !pending.isEmpty ? await readRuns() : [:]
+    guard current == generation, !Task.isCancelled else { return }
+    // Update, 3 December 2026: a batch from an earlier run (Stop, then Translate) may have
+    // arrived after Translate showed what was stored; show everything stored now. `apply` is
+    // idempotent.
+    apply(translations)
+    do {
+      for batch in ArticleTranslation.batches(pending) {
+        guard current == generation, !Task.isCancelled else { return }
+        // Another run may have translated these meanwhile: show them, and send only the rest.
+        let already = batch.compactMap { block in
+          translations[block.index].map { (block.index, $0) }
+        }
+        apply(Dictionary(already, uniquingKeysWith: { $1 }))
+        let batch = batch.filter { translations[$0.index] == nil }
+        guard !batch.isEmpty else { continue }
+        let result = try await translate(batch, runs.filter { index, _ in batch.contains { $0.index == index } })
+        // A batch that returns after Stop or Show Original is kept for next time, not shown;
+        // one for another article or another target language is dropped.
+        guard page == url, language == languages else { return }
+        let done = result.mapValues(\.text)
+        translations.merge(done) { $1 }
+        formatted.merge(result.compactMapValues(\.runs)) { $1 }
+        guard current == generation, !Task.isCancelled else { return }
+        apply(done)
+        phase = .translating(done: translations.count, total: total)
+      }
+      guard current == generation else { return }
+      phase = .translated
+      try? store?.saveTranslation(
+        ArticleTranslation.Stored(
+          source: offer.source, target: offer.target,
+          fingerprint: ArticleTranslation.fingerprint(texts), blocks: translations,
+          runs: formatted),
+        for: itemID)
+      self.offer = Offer(source: offer.source, target: offer.target, installed: true)
+    } catch {
+      // Cancelled because the session was replaced or the reader closed: nothing to report.
+      guard current == generation, !(error is CancellationError && Task.isCancelled) else {
+        return
+      }
+      // What was translated stays in memory, so trying again sends only the rest.
+      generation += 1
+      scrollState?.translatedPosition = nil
+      run(["mode": "original", "top": topInset])
+      phase = .failed(message(error, offer))
+    }
+  }
+
   #if canImport(Translation)
-    /// Translates the blocks not yet translated, a batch at a time, filling in the page as each
-    /// batch returns. The session may first ask to download the languages.
+    /// Translates with Apple's session. The session may first ask to download the languages.
     @available(iOS 18.0, *)
     func run(_ session: TranslationSession) async {
-      guard isTranslating, let texts, let offer else { return }
-      let current = generation
-      let page = url
-      let pending = ArticleTranslation.pending(texts, translated: translations)
-      let total = translations.count + pending.count
-      // Blocks with links or emphasis, sent with their formatting where Apple can keep it.
-      let runs = Self.keepsFormatting && !pending.isEmpty ? await readRuns() : [:]
-      guard current == generation, !Task.isCancelled else { return }
-      // Update, 3 December 2026: a batch from an earlier run (Stop, then Translate) may have
-      // arrived after Translate showed what was stored; show everything stored now. `apply` is
-      // idempotent.
-      apply(translations)
-      do {
-        for batch in ArticleTranslation.batches(pending) {
-          guard current == generation, !Task.isCancelled else { return }
-          // Another run may have translated these meanwhile: show them, and send only the rest.
-          let already = batch.compactMap { block in
-            translations[block.index].map { (block.index, $0) }
-          }
-          apply(Dictionary(already, uniquingKeysWith: { $1 }))
-          let batch = batch.filter { translations[$0.index] == nil }
-          guard !batch.isEmpty else { continue }
-          let requests = batch.map { Self.request($0, runs: runs[$0.index]) }
-          let responses = try await session.translations(from: requests)
-          var done: [Int: String] = [:]
-          var doneRuns: [Int: [ArticleTranslation.Run]] = [:]
+      await runBatches(
+        translate: { batch, runs in
+          let responses = try await session.translations(
+            from: batch.map { Self.request($0, runs: runs[$0.index]) })
+          var result: BatchResult = [:]
           for response in responses {
-            if let index = response.clientIdentifier.flatMap(Int.init) {
-              done[index] = response.targetText
-              if runs[index] != nil, let kept = Self.formattedRuns(response) {
-                doneRuns[index] = kept
-              }
-            }
+            guard let index = response.clientIdentifier.flatMap(Int.init) else { continue }
+            result[index] = (
+              response.targetText, runs[index] == nil ? nil : Self.formattedRuns(response)
+            )
           }
-          // A batch that returns after Stop or Show Original is kept for next time, not shown.
-          guard page == url else { return }
-          translations.merge(done) { $1 }
-          formatted.merge(doneRuns) { $1 }
-          guard current == generation, !Task.isCancelled else { return }
-          apply(done)
-          phase = .translating(done: translations.count, total: total)
-        }
-        guard current == generation else { return }
-        phase = .translated
-        try? store?.saveTranslation(
-          ArticleTranslation.Stored(
-            source: offer.source, target: offer.target,
-            fingerprint: ArticleTranslation.fingerprint(texts), blocks: translations,
-            runs: formatted),
-          for: itemID)
-        self.offer = Offer(source: offer.source, target: offer.target, installed: true)
-      } catch {
-        // Cancelled because the session was replaced or the reader closed: nothing to report.
-        guard current == generation, !(error is CancellationError && Task.isCancelled) else {
-          return
-        }
-        // What was translated stays in memory, so trying again sends only the rest.
-        generation += 1
-        scrollState?.translatedPosition = nil
-        run(["mode": "original", "top": topInset])
-        phase = .failed(Self.message(for: error, offer: offer))
-      }
+          return result
+        },
+        message: { error, offer in Self.message(for: error, offer: offer) })
     }
 
     /// A block's request: as an attributed string when it has formatting and Apple can keep it.
@@ -608,7 +635,8 @@ struct ReaderTranslateMenuItem: View {
 }
 
 /// Translation Options (8 December 2026): the bilingual view and the language to translate into,
-/// from Apple's supported languages. Offered once the article's language is known, even when it
+/// from Apple's supported languages. The language is only for Translate (the reader's and the
+/// Reading Context sheet's), not the language AI notes are written in. Offered once the article's language is known, even when it
 /// is already in the person's language, so another language can be chosen.
 struct ReaderTranslationOptions: View {
   @ObservedObject var translator: ReaderTranslator
@@ -628,15 +656,19 @@ struct ReaderTranslationOptions: View {
             Image(systemName: "text.append")
           }
         }
-        Picker(selection: $target) {
-          Text("Default: \(defaultName)").tag("")
-          ForEach(translator.choices) { choice in
-            Text(choice.name).tag(choice.id)
+        // Only Translate uses this, here and in the Reading Context sheet; the language AI notes
+        // are written in is a separate setting.
+        Section("For Translate, here and in Reading Context") {
+          Picker(selection: $target) {
+            Text("Default: \(defaultName)").tag("")
+            ForEach(translator.choices) { choice in
+              Text(choice.name).tag(choice.id)
+            }
+          } label: {
+            Label("Translate Into", systemImage: "character.bubble")
           }
-        } label: {
-          Label("Translate Into", systemImage: "character.bubble")
+          .pickerStyle(.menu)
         }
-        .pickerStyle(.menu)
       } label: {
         Label("Translation Options", systemImage: "globe")
       }
@@ -761,7 +793,7 @@ struct ReaderTranslationBanner: View {
       guard #available(iOS 18.0, *),
         let pair = ArticleTranslation.noteOffer(
           note,
-          preferred: ArticleTranslation.targets(chosen: target, preferred: Locale.preferredLanguages))
+          chosen: target, preferred: Locale.preferredLanguages)
       else { return }
       let availability = LanguageAvailability()
       for candidate in ArticleTranslation.pairCandidates(source: pair.source, target: pair.target) {

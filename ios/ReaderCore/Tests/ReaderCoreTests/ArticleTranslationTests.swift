@@ -67,16 +67,18 @@ final class ArticleTranslationTests: XCTestCase {
   }
 
   func testTheChosenTargetComesFirstAndChoicesAreNamedSortedAndUnique() {
-    XCTAssertEqual(ArticleTranslation.targets(chosen: "", preferred: ["en-GB", "fr"]), ["en-GB", "fr"])
-    XCTAssertEqual(ArticleTranslation.targets(chosen: nil, preferred: ["en-GB"]), ["en-GB"])
-    XCTAssertEqual(
-      ArticleTranslation.targets(chosen: "de", preferred: ["en-GB", "fr"]), ["de", "en-GB", "fr"])
+    // No choice: the iPhone's first language, as before.
+    XCTAssertEqual(ArticleTranslation.offer(source: "fr", chosen: "", preferred: ["en-GB"])?.target, "en-GB")
+    XCTAssertEqual(ArticleTranslation.offer(source: "fr", chosen: nil, preferred: ["en-GB"])?.target, "en-GB")
     // An English article on an English phone: choosing German offers a translation.
-    XCTAssertNil(ArticleTranslation.offer(source: "en", preferred: ["en-GB"]))
+    XCTAssertNil(ArticleTranslation.offer(source: "en", chosen: nil, preferred: ["en-GB"]))
+    XCTAssertEqual(ArticleTranslation.offer(source: "en", chosen: "de", preferred: ["en-GB"])?.target, "de")
+    // Spanish chosen: a Spanish article still offers the iPhone's language, a French one Spanish.
     XCTAssertEqual(
-      ArticleTranslation.offer(
-        source: "en", preferred: ArticleTranslation.targets(chosen: "de", preferred: ["en-GB"]))?.target,
-      "de")
+      ArticleTranslation.offer(source: "es-MX", chosen: "es", preferred: ["en-GB", "fr"])?.target, "en-GB")
+    XCTAssertEqual(ArticleTranslation.offer(source: "fr", chosen: "es", preferred: ["en-GB"])?.target, "es")
+    // Spanish chosen on a Spanish iPhone, Spanish article: nothing to offer.
+    XCTAssertNil(ArticleTranslation.offer(source: "es", chosen: "es", preferred: ["es-ES"]))
     let english = Locale(identifier: "en_US")
     let choices = ArticleTranslation.choices(["fr", "de", "fr", "en_GB", "zh-Hant"], locale: english)
     XCTAssertEqual(choices.map(\.id), ["zh-Hant", "en-GB", "fr", "de"].sorted {
@@ -187,6 +189,9 @@ final class ArticleTranslationTests: XCTestCase {
     XCTAssertEqual(ArticleTranslation.noteOffer(note, preferred: ["en-GB"])?.source, "fr")
     XCTAssertEqual(ArticleTranslation.noteOffer(note, preferred: ["en-GB"])?.target, "en-GB")
     XCTAssertNil(ArticleTranslation.noteOffer(note, preferred: ["fr-CA"]))
+    // The Translate Into choice applies to notes, falling back the same way.
+    XCTAssertEqual(ArticleTranslation.noteOffer(note, chosen: "de", preferred: ["en-GB"])?.target, "de")
+    XCTAssertEqual(ArticleTranslation.noteOffer(note, chosen: "fr", preferred: ["en-GB"])?.target, "en-GB")
     let english = ReadingContext(
       itemId: "b", contentVersion: 1, generatedAt: "", model: "apple-on-device", historyCount: 0,
       summary: "The cat sleeps on the sofa while the rain falls gently over the sleeping city.")

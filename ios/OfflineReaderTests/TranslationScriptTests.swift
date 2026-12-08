@@ -180,4 +180,89 @@ import XCTest
     let leftovers = try await run(web, "document.querySelectorAll('.reader-translation').length")
     XCTAssertEqual(leftovers as? Int, 0)
   }
+
+  /// Review fix, 8 December 2026: a batch sent for the previous target language that returns
+  /// after Translate Into changed is dropped: not merged into the new language's translations,
+  /// not shown and not saved under either pair. A run in the current language is kept and saved.
+  func testABatchForThePreviousLanguageIsNeitherMergedNorSaved() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let html = Data(
+      #"<html lang="fr"><body><p id="a">Bonjour tout le monde.</p><p>Au revoir et merci.</p></body></html>"#.utf8)
+    let asset = Asset(
+      id: UUID().uuidString.lowercased(), role: "content", mime: "text/html", size: html.count,
+      sha256: digest(html), filename: "article.html",
+      url: URL(string: "https://reader.example/v1/downloads/test")!)
+    let item = ReadingItem(id: UUID().uuidString, title: "Article", assets: [asset])
+    let store = try LocalStore(root: root.appendingPathComponent("store"))
+    try store.apply(LibraryPage(items: [item], cursor: 1))
+    let download = root.appendingPathComponent("download")
+    try html.write(to: download)
+    try store.accept(download, itemID: item.id, version: item.contentVersion, asset: asset)
+    let url = try XCTUnwrap(store.readerURL(item.id))
+
+    let configuration = WKWebViewConfiguration()
+    configuration.defaultWebpagePreferences.allowsContentJavaScript = false
+    let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 600), configuration: configuration)
+    let loaded = expectation(description: "loaded")
+    final class Delegate: NSObject, WKNavigationDelegate {
+      let done: () -> Void
+      init(_ done: @escaping () -> Void) { self.done = done }
+      func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { done() }
+    }
+    let delegate = Delegate { loaded.fulfill() }
+    web.navigationDelegate = delegate
+    web.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+    await fulfillment(of: [loaded], timeout: 30)
+    let scrollState = ArticleScrollState()
+    scrollState.evaluate = { script, done in web.evaluateJavaScript(script) { value, _ in done(value) } }
+
+    let translator = ReaderTranslator()
+    await translator.prepare(
+      itemID: item.id, url: url, store: store, scrollState: scrollState, target: "")
+    // The simulator reports every pair unsupported, so stand in for Apple's availability check.
+    translator.offer = .init(source: "fr", target: "en", installed: true)
+    translator.translate()
+    try await waitFor { translator.isTranslating }
+
+    // While the English batch is out, the reader chooses German.
+    await translator.runBatches(
+      translate: { batch, _ in
+        await translator.prepare(
+          itemID: item.id, url: url, store: store, scrollState: scrollState, target: "de")
+        translator.offer = .init(source: "fr", target: "de", installed: true)
+        return Dictionary(uniqueKeysWithValues: batch.map { ($0.index, (text: "EN", runs: nil)) })
+      },
+      message: { _, _ in "failed" })
+    XCTAssertTrue(translator.translations.isEmpty)
+    XCTAssertEqual(translator.phase, .original)
+    XCTAssertNil(try store.translation(item.id, source: "fr", target: "en"))
+    XCTAssertNil(try store.translation(item.id, source: "fr", target: "de"))
+    let shown = try await run(web, "document.getElementById('a').textContent") as? String
+    XCTAssertEqual(shown, "Bonjour tout le monde.")
+
+    // Translating into German now keeps and saves only German.
+    translator.translate()
+    try await waitFor { translator.isTranslating }
+    await translator.runBatches(
+      translate: { batch, _ in
+        Dictionary(uniqueKeysWithValues: batch.map { ($0.index, (text: "DE \($0.index)", runs: nil)) })
+      },
+      message: { _, _ in "failed" })
+    XCTAssertEqual(translator.phase, .translated)
+    XCTAssertEqual(translator.translations, [0: "DE 0", 1: "DE 1"])
+    let saved = try store.translation(item.id, source: "fr", target: "de")
+    XCTAssertEqual(saved?.blocks, ["0": "DE 0", "1": "DE 1"])
+    XCTAssertNil(try store.translation(item.id, source: "fr", target: "en"))
+  }
+
+  private func waitFor(_ predicate: @escaping @MainActor () -> Bool) async throws {
+    let deadline = ContinuousClock.now + .seconds(30)
+    while ContinuousClock.now < deadline {
+      if predicate() { return }
+      try await Task.sleep(nanoseconds: 50_000_000)
+    }
+    XCTFail("Timed out")
+  }
 }

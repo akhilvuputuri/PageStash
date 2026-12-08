@@ -161,11 +161,16 @@ public enum ArticleTranslation {
     return detectLanguage(text)
   }
 
-  /// The target languages in order of preference: the language chosen in the reader's
-  /// Translation Language menu, if any, then the person's languages (8 December 2026).
-  public static func targets(chosen: String?, preferred: [String]) -> [String] {
+  /// What to offer with a Translate Into choice (8 December 2026): into the chosen language,
+  /// unless there is none or the text is already in it; then into the first of the person's
+  /// languages, as without a choice. So with Spanish chosen, a Spanish article still offers the
+  /// iPhone's language (review fix, same day; before, it offered nothing).
+  public static func offer(source: String?, chosen: String?, preferred: [String]) -> (
+    source: String, target: String
+  )? {
     let chosen = chosen?.trimmingCharacters(in: .whitespaces) ?? ""
-    return chosen.isEmpty ? preferred : [chosen] + preferred
+    if !chosen.isEmpty, let pair = offer(source: source, preferred: [chosen]) { return pair }
+    return offer(source: source, preferred: preferred)
   }
 
   /// A language the reader can translate into, for the Translation Language menu.
@@ -344,12 +349,12 @@ public enum ArticleTranslation {
 
   /// What the sheet offers for a note: from the note's detected language into the first of the
   /// person's languages, or nil when they match or the language can't be told.
-  public static func noteOffer(_ note: ReadingContext, preferred: [String]) -> (
-    source: String, target: String
-  )? {
+  public static func noteOffer(_ note: ReadingContext, chosen: String? = nil, preferred: [String])
+    -> (source: String, target: String)?
+  {
     offer(
       source: detectLanguage(noteParts(note).map(\.text).joined(separator: "\n")),
-      preferred: preferred)
+      chosen: chosen, preferred: preferred)
   }
 
   /// A language's name for display ("French"), in the given locale.
