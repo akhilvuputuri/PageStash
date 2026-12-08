@@ -102,10 +102,66 @@ struct LibraryView: View {
   /// Save sheet requests from widgets and controls, and the link they bring.
   @ObservedObject private var saveRequest = SaveSheetRequest.shared
   @State private var savePrefill: SaveSheetRequest.Request?
+  /// A list is selecting articles (LibraryManagement.swift): its own bar replaces these items.
+  @State private var selecting = false
+  @AppStorage(AIFeatures.enabledKey) private var aiEnabled = true
   private var pendingImports: Int {
     state.items.filter(\.needsImportReview).count + state.sharedSaves.count
   }
   private var trashCount: Int { state.items.filter(\.isTrashed).count }
+  /// The Library's bar: Settings, Save and options. Kept out of `body` so it type-checks quickly.
+  @ToolbarContentBuilder private var libraryToolbar: some ToolbarContent {
+    ToolbarItem(placement: .topBarLeading) {
+      Button {
+        showSettings = true
+      } label: {
+        Image(systemName: "gearshape")
+      }.accessibilityLabel("Settings")
+    }
+    ToolbarItem(placement: .topBarTrailing) {
+      Button {
+        showSave = true
+      } label: {
+        Image(systemName: "plus")
+      }.accessibilityLabel("Save article")
+    }
+    // Saving and the options menu are unrelated, so they get separate glass groups on iOS 26.
+    #if compiler(>=6.2)
+      if #available(iOS 26.0, *) { ToolbarSpacer(.fixed, placement: .topBarTrailing) }
+    #endif
+    ToolbarItem(placement: .topBarTrailing) {
+      Menu {
+        // Hidden while Settings' AI switch is off (8 December 2026).
+        if aiEnabled, state.localAI.availability.deviceSupportsModel {
+          Button {
+            showAsk = true
+          } label: {
+            Label("Ask Your Library", systemImage: "sparkles")
+          }
+        }
+        if pendingImports > 0 {
+          Button {
+            showImports = true
+          } label: {
+            Label("Imports (\(pendingImports))", systemImage: "tray")
+          }
+        }
+        PrepareForOfflineMenuItem()
+        Button {
+          showArchive = true
+        } label: {
+          Label("Archive", systemImage: "archivebox")
+        }
+        Button {
+          showTrash = true
+        } label: {
+          Label(trashCount > 0 ? "Trash (\(trashCount))" : "Trash", systemImage: "trash")
+        }
+      } label: {
+        Image(systemName: "ellipsis")
+      }.accessibilityLabel("Library options")
+    }
+  }
   var body: some View {
     NavigationStack {
       LibraryList(
@@ -113,56 +169,9 @@ struct LibraryView: View {
         transition: transition
       )
         .nowListeningBar()
+        .onPreferenceChange(LibrarySelectingKey.self) { selecting = $0 }
         .toolbar {
-          ToolbarItem(placement: .topBarLeading) {
-            Button {
-              showSettings = true
-            } label: {
-              Image(systemName: "gearshape")
-            }.accessibilityLabel("Settings")
-          }
-          ToolbarItem(placement: .topBarTrailing) {
-            Button {
-              showSave = true
-            } label: {
-              Image(systemName: "plus")
-            }.accessibilityLabel("Save article")
-          }
-          // Saving and the options menu are unrelated, so they get separate glass groups on iOS 26.
-          #if compiler(>=6.2)
-            if #available(iOS 26.0, *) { ToolbarSpacer(.fixed, placement: .topBarTrailing) }
-          #endif
-          ToolbarItem(placement: .topBarTrailing) {
-            Menu {
-              if state.localAI.availability.deviceSupportsModel {
-                Button {
-                  showAsk = true
-                } label: {
-                  Label("Ask Your Library", systemImage: "sparkles")
-                }
-              }
-              if pendingImports > 0 {
-                Button {
-                  showImports = true
-                } label: {
-                  Label("Imports (\(pendingImports))", systemImage: "tray")
-                }
-              }
-              PrepareForOfflineMenuItem()
-              Button {
-                showArchive = true
-              } label: {
-                Label("Archive", systemImage: "archivebox")
-              }
-              Button {
-                showTrash = true
-              } label: {
-                Label(trashCount > 0 ? "Trash (\(trashCount))" : "Trash", systemImage: "trash")
-              }
-            } label: {
-              Image(systemName: "ellipsis")
-            }.accessibilityLabel("Library options")
-          }
+          if !selecting { libraryToolbar }
         }
         // A pushed Archive gets the standard Back button.
         .navigationDestination(isPresented: $showArchive) {
@@ -272,6 +281,11 @@ struct LibraryList: View {
   @State private var collectionName = ""
   @State private var archiveCommits = 0
   @State private var retrying = false
+  /// Sort order, quick filters and multi-select (8 December 2026; LibraryManagement.swift).
+  @AppStorage(LibraryManagement.sortKey) private var sort = LibraryArrangement.Sort.default
+  @State private var quickFilters: Set<LibraryArrangement.QuickFilter> = []
+  @State private var selection: Set<String> = []
+  @State private var editMode: EditMode = .inactive
   @Environment(\.undoManager) private var undoManager
   private var imports: [ReadingItem] { state.items.filter(\.needsImportReview) }
   private var importSummary: String {
@@ -325,7 +339,7 @@ struct LibraryList: View {
   }
   private func visibleItems() -> [ReadingItem] {
     let scope: LibrarySearchScope = effectiveScope
-    return state.items.filter { (item: ReadingItem) -> Bool in
+    let kept = state.items.filter { (item: ReadingItem) -> Bool in
       guard item.hasPreparedContent, !item.isTrashed, scope.includes(archived: item.archived)
       else { return false }
       if collection != "All" && !item.collections.contains(collection) { return false }
@@ -334,6 +348,8 @@ struct LibraryList: View {
       if searching, let matches, !matches.contains(item.id) { return false }
       return true
     }
+    return LibraryArrangement.arrange(
+      kept, sort: sort, filters: quickFilters, facts: LibraryManagement.facts(state))
   }
   private func toggleArchive(_ item: ReadingItem) {
     let archived = !item.archived
@@ -410,20 +426,13 @@ struct LibraryList: View {
     return withStatusBarAndAlerts(withSearchAndFilters(styledList(filtered)))
   }
   @ViewBuilder private func listContent(_ filtered: [ReadingItem]) -> some View {
+    if !editMode.isEditing && (!filtered.isEmpty || !quickFilters.isEmpty) {
+      LibraryQuickFilterBar(filters: $quickFilters)
+    }
     if filtered.isEmpty {
-      ContentUnavailableView(
-        query.isEmpty
-          ? (archived ? "No archived reads" : "Your next good read") : "No matches",
-        systemImage: archived ? "archivebox" : "book",
-        description: Text(
-          query.isEmpty
-            ? (archived
-              ? "Finished articles remain available here."
-              : "Save a link here or send one through your assistant.")
-            : effectiveScope == .all
-              ? "Try a title or the start of words from a downloaded article."
-              : "Try the start of a word, or search All.")
-      ).listRowSeparator(.hidden).listRowBackground(tokens.nativePage)
+      LibraryEmptyState(
+        archived: archived, searching: !query.isEmpty, searchingAll: effectiveScope == .all,
+        filters: $quickFilters)
     }
     ForEach(filtered) { item in row(item) }
     if !archived && (!imports.isEmpty || !state.sharedSaves.isEmpty) {
@@ -445,11 +454,17 @@ struct LibraryList: View {
   }
   private func row(_ item: ReadingItem) -> some View {
     Button {
-      state.open(item.id)
+      // While selecting, a tap selects the row rather than opening it.
+      if editMode.isEditing {
+        selection.formSymmetricDifference([item.id])
+      } else {
+        state.open(item.id)
+      }
     } label: {
       HStack(alignment: .center, spacing: 12) {
         ArticleRow(item: item)
         Spacer(minLength: 0)
+        FavouriteBadge(itemID: item.id)
         Image(systemName: "chevron.forward").font(.footnote.weight(.semibold))
           .foregroundStyle(.tertiary).accessibilityHidden(true)
       }
@@ -463,7 +478,10 @@ struct LibraryList: View {
       EdgeInsets(top: 14, leading: 20, bottom: 14, trailing: 20)
     )
     // Archive takes the full swipe. Delete only moves to Trash, but still needs a deliberate tap.
-    .swipeActions(edge: .leading) { archiveButton(item).tint(.gray) }
+    .swipeActions(edge: .leading) {
+      archiveButton(item).tint(.gray)
+      FavouriteButton(itemID: item.id).tint(.yellow)
+    }
     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
       Button {
         moveToTrash(item)
@@ -473,6 +491,7 @@ struct LibraryList: View {
     }
     .contextMenu {
       archiveButton(item)
+      FavouriteButton(itemID: item.id)
       Button {
         collectionName = ""
         collectionTarget = item
@@ -506,7 +525,10 @@ struct LibraryList: View {
     }
   }
   private func styledList(_ filtered: [ReadingItem]) -> some View {
-    List { listContent(filtered) }
+    List(selection: $selection) { listContent(filtered) }
+      .environment(\.editMode, $editMode)
+      .librarySelection(
+        visible: filtered, archived: archived, selection: $selection, editMode: $editMode)
       .listStyle(.plain)
       .scrollContentBackground(.hidden)
       .background(tokens.nativePage)
@@ -548,10 +570,12 @@ struct LibraryList: View {
       .union(LibraryTopics.matching(query, notes: state.notes))
   }
   @ToolbarContentBuilder private var filterToolbar: some ToolbarContent {
-    if !collections.isEmpty || !topics.isEmpty {
+    // Always offered for the sort order and Select; selecting has its own bar.
+    if !editMode.isEditing {
       ToolbarItem(placement: .topBarTrailing) {
         LibraryFilterMenu(
-          collections: collections, topics: topics, collection: $collection, topic: $topic)
+          collections: collections, topics: topics, collection: $collection, topic: $topic,
+          sort: $sort, select: { editMode = .active })
       }
     }
   }
@@ -653,54 +677,6 @@ struct LibraryList: View {
   }
   private func dropMissingTopic(_ list: [TopicCount]) {
     if let chosen = topic, !list.contains(where: { $0.topic == chosen }) { topic = nil }
-  }
-}
-/// The Library's filter menu: collections and the topics suggested in Reading Context notes.
-struct LibraryFilterMenu: View {
-  let collections: [String]
-  let topics: [TopicCount]
-  @Binding var collection: String
-  @Binding var topic: String?
-
-  private var filtering: Bool { collection != "All" || topic != nil }
-  private var description: String {
-    var parts: [String] = []
-    if collection != "All" { parts.append(collection) }
-    if let topic { parts.append("Topic \(topic)") }
-    return parts.isEmpty ? "All articles" : parts.joined(separator: ", ")
-  }
-  var body: some View {
-    let icon: String =
-      filtering ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease"
-    return Menu {
-      collectionPicker
-      topicPicker
-    } label: {
-      Image(systemName: icon)
-    }
-    .accessibilityLabel("Filter")
-    .accessibilityValue(description)
-  }
-  @ViewBuilder private var collectionPicker: some View {
-    if !collections.isEmpty {
-      Picker("Collection", selection: $collection) {
-        Text("All Collections").tag("All")
-        ForEach(collections, id: \.self) { (name: String) in Text(name).tag(name) }
-      }
-    }
-  }
-  @ViewBuilder private var topicPicker: some View {
-    if !topics.isEmpty {
-      Picker(selection: $topic) {
-        Text("All Topics").tag(String?.none)
-        ForEach(topics) { (entry: TopicCount) in
-          Text("\(entry.topic) (\(entry.count))").tag(String?.some(entry.topic))
-        }
-      } label: {
-        Label("Topics", systemImage: "tag")
-      }
-      .pickerStyle(.menu)
-    }
   }
 }
 struct ArticleRow: View {
@@ -1108,6 +1084,7 @@ struct ReaderScreen: View {
         } label: {
           Label("Add to Collection", systemImage: "folder.badge.plus")
         }
+        FavouriteButton(itemID: item.id)
         if state.showsReadingContext(item) {
           Button {
             showContext = true
@@ -1572,7 +1549,7 @@ struct SettingsView: View {
           // A larger limit may let waiting articles download now.
           Task { try? await state.sync(forceManifest: true) }
         }
-        ReadingContextSettings()
+        AISettingsGroup()
         Section("Background Refresh") {
           Text(
             UIApplication.shared.backgroundRefreshStatus == .available
@@ -1597,7 +1574,6 @@ struct SettingsView: View {
             }
           }.disabled(syncing)
         }.readerRowBackground()
-        ChargingNotesSettings()
         PrepareForOfflineSettings()
         Section {
           NavigationLink("Assistant connections") { ConnectionsView() }

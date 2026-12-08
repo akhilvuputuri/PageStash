@@ -19,10 +19,11 @@ import UIKit
   nonisolated static let chargingID = "com.akhilvuputuri.offlinereader.notes"
   /// Continued processing identifiers are this plus a unique suffix (`prepare.*` in Info.plist).
   nonisolated static let preparePrefix = "com.akhilvuputuri.offlinereader.prepare"
-  /// Settings' Write Notes While Charging. On unless turned off.
+  /// Settings' Write Notes While Charging. On unless turned off. Update, 8 December 2026: and
+  /// off while Settings' AI switch is off, so no charging run is requested or runs.
   nonisolated static let settingKey = "writeNotesWhileCharging"
   nonisolated static var enabled: Bool {
-    UserDefaults.standard.object(forKey: settingKey) as? Bool ?? true
+    (UserDefaults.standard.object(forKey: settingKey) as? Bool ?? true) && AIFeatures.isEnabled()
   }
 
   /// Prepare for Offline's state, for the Library menu and Settings.
